@@ -37,11 +37,12 @@ type logsModel struct {
 
 	actionNameColors map[string]lipgloss.Color
 
-	mode    logsViewMode
-	logPath string
-	logRows []string
-	width   int
-	height  int
+	mode         logsViewMode
+	logPath      string
+	logRows      []string
+	width        int
+	height       int
+	listPageSize int
 
 	logOffset  int
 	logColumn  int
@@ -203,13 +204,15 @@ func (m logsModel) Update(msg tea.Msg) (logsModel, tea.Cmd, bool) {
 			m.selected = modIdx(m.selected, len(m.jobs), 1)
 			return m, nil, true
 		case "left", "pgup":
-			if m.selected/jobsPerPage > 0 {
-				m.selected = max(0, m.selected-jobsPerPage)
+			pageSize := m.jobPageSize()
+			if m.selected/pageSize > 0 {
+				m.selected = max(0, m.selected-pageSize)
 			}
 			return m, nil, true
 		case "right", "pgdown":
-			if len(m.jobs) > 0 && m.selected/jobsPerPage < (len(m.jobs)-1)/jobsPerPage {
-				m.selected = min(len(m.jobs)-1, m.selected+jobsPerPage)
+			pageSize := m.jobPageSize()
+			if len(m.jobs) > 0 && m.selected/pageSize < (len(m.jobs)-1)/pageSize {
+				m.selected = min(len(m.jobs)-1, m.selected+pageSize)
 			}
 			return m, nil, true
 		case "enter":
@@ -308,6 +311,23 @@ const (
 	elapsedColWidth    = 7
 )
 
+func (m logsModel) jobPageSize() int {
+	if m.listPageSize > 0 {
+		return m.listPageSize
+	}
+	return jobsPerPage
+}
+
+func (m logsModel) jobListRegionChromeHeight() int {
+	// Top border (1) + title line (1) + blank line (1).
+	h := regionFocusedStyle.GetVerticalFrameSize() + 2
+	if strings.TrimSpace(m.statusMsg) != "" {
+		// renderRegion appends two blank lines and the single-line status message.
+		h += 3
+	}
+	return h
+}
+
 func (m logsModel) jobListContentWidth() int {
 	if m.width <= 0 {
 		return 0
@@ -317,8 +337,9 @@ func (m logsModel) jobListContentWidth() int {
 }
 
 func (m logsModel) renderJobList() string {
-	start := m.selected / jobsPerPage * jobsPerPage
-	end := min(len(m.jobs), start+jobsPerPage)
+	pageSize := m.jobPageSize()
+	start := m.selected / pageSize * pageSize
+	end := min(len(m.jobs), start+pageSize)
 	lines := make([]string, 0, end-start)
 	now := time.Now()
 	contentWidth := m.jobListContentWidth()
@@ -408,8 +429,8 @@ func (m logsModel) renderJobList() string {
 		}
 	}
 
-	pageCount := max(1, (len(m.jobs)+jobsPerPage-1)/jobsPerPage)
-	title := fmt.Sprintf("Jobs (page %d/%d)", start/jobsPerPage+1, pageCount)
+	pageCount := max(1, (len(m.jobs)+pageSize-1)/pageSize)
+	title := fmt.Sprintf("Jobs (page %d/%d)", start/pageSize+1, pageCount)
 	if rowMaxWidth > 0 && ansi.StringWidth(title) > rowMaxWidth {
 		title = ansi.Truncate(title, rowMaxWidth, "…")
 	}

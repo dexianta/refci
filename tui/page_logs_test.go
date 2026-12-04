@@ -280,3 +280,111 @@ func TestJobListPreservesOrgWhenRepoBasenamesCollide(t *testing.T) {
 		t.Fatal("compactRepo should be false when different orgs share the same repo basename")
 	}
 }
+
+func TestJobListResponsiveVerticalHeightAndPriority(t *testing.T) {
+	now := time.Now()
+	jobs := make([]core.Job, 40)
+	for i := range jobs {
+		jobs[i] = core.Job{
+			Repo:         "causalfoundry/charm-api",
+			Name:         fmt.Sprintf("job-%02d", i),
+			Branch:       "main",
+			SHA:          "013b724b9999",
+			CommitAuthor: "dexian",
+			Status:       core.StatusFinished,
+			Start:        now.Add(-time.Duration(i+1) * time.Minute),
+			End:          now.Add(-time.Duration(i) * time.Minute),
+		}
+	}
+
+	for _, size := range []struct{ width, height int }{
+		{120, 50},
+		{120, 36},
+		{98, 28},
+		{80, 24},
+		{80, 20},
+		{80, 16},
+		{80, 12},
+		{80, 8},
+		{60, 6},
+	} {
+		t.Run(fmt.Sprintf("%dx%d", size.width, size.height), func(t *testing.T) {
+			m := newRepoPickerModel(nil, nil, nil, nil)
+			m.logsModel.jobs = jobs
+			next, _ := m.Update(tea.WindowSizeMsg{Width: size.width, Height: size.height})
+			m = next.(topModel)
+
+			view := m.View()
+			if gotW := lipgloss.Width(view); gotW > size.width {
+				t.Fatalf("rendered width %d exceeds %d", gotW, size.width)
+			}
+			if gotH := lipgloss.Height(view); gotH > size.height {
+				t.Fatalf("rendered height %d exceeds %d\n%s", gotH, size.height, ansi.Strip(view))
+			}
+
+			plain := ansi.Strip(view)
+			// Upper part (header, Jobs section, newest job) always stays visible.
+			if !strings.Contains(plain, "refci v") {
+				t.Fatalf("header missing at %dx%d:\n%s", size.width, size.height, plain)
+			}
+			if !strings.Contains(plain, "Jobs (page 1/") || !strings.Contains(plain, "job-00") {
+				t.Fatalf("upper job list missing at %dx%d:\n%s", size.width, size.height, plain)
+			}
+
+			// Tall window expands page size and keeps full footer.
+			if size.height >= 50 {
+				if !strings.Contains(plain, "job-24") || !strings.Contains(plain, "CTRL+C") || !strings.Contains(plain, "UP/DOWN") {
+					t.Fatalf("tall window should expand rows and show full footer:\n%s", plain)
+				}
+			}
+			// Very short window drops lower footer so upper job rows get priority.
+			if size.height <= 14 {
+				if strings.Contains(plain, "CTRL+C") || strings.Contains(plain, "UP/DOWN") {
+					t.Fatalf("very short window %dx%d should shed footer to prioritize upper part:\n%s", size.width, size.height, plain)
+				}
+			}
+		})
+	}
+
+	// Verify dynamic pagination matches the visible page size on a short window.
+	m := newRepoPickerModel(nil, nil, nil, nil)
+	m.logsModel.jobs = jobs
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 14})
+	m = next.(topModel)
+	pageSize := m.logsModel.jobPageSize()
+	if pageSize <= 0 || pageSize >= jobsPerPage {
+		t.Fatalf("expected reduced page size for 14-row window, got %d", pageSize)
+	}
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	m = next.(topModel)
+	if m.logsModel.selected != pageSize {
+		t.Fatalf("right page selected=%d, want %d", m.logsModel.selected, pageSize)
+	}
+	plain := ansi.Strip(m.View())
+	if !strings.Contains(plain, "Jobs (page 2/") || !strings.Contains(plain, fmt.Sprintf("job-%02d", pageSize)) {
+		t.Fatalf("second page did not advance by dynamic pageSize %d:\n%s", pageSize, plain)
+	}
+}
+
+func TestRepoPickerResponsiveVerticalHeight(t *testing.T) {
+	m := newRepoPickerModel(nil, nil, nil, nil)
+	m.mode = topModeRepoPicker
+	m.repos = make([]string, 25)
+	for i := range m.repos {
+		if i > 0 {
+			m.repos[i] = fmt.Sprintf("acme/repo-%02d", i)
+		}
+	}
+	for _, height := range []int{40, 20, 12, 8} {
+		next, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: height})
+		m = next.(topModel)
+		view := m.View()
+		if gotH := lipgloss.Height(view); gotH > height {
+			t.Fatalf("repo picker height %d exceeds %d\n%s", gotH, height, ansi.Strip(view))
+		}
+		plain := ansi.Strip(view)
+		if !strings.Contains(plain, "refci v") || !strings.Contains(plain, allReposLabel) {
+			t.Fatalf("repo picker upper part missing at height %d:\n%s", height, plain)
+		}
+	}
+}

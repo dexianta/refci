@@ -519,3 +519,142 @@ func fitCell(v string, width int) string {
 	}
 	return s
 }
+
+type verticalLayoutInput struct {
+	availHeight     int
+	hasRepoHeading  bool
+	regionChromeH   int
+	helpBarH        int
+	globalBarH      int
+	itemCount       int
+	defaultPageSize int
+}
+
+type listVerticalLayout struct {
+	showRepoHeading bool
+	spaciousRepo    bool
+	headerGap       int
+	maxRows         int
+	spacerLines     int
+	showHelpBar     bool
+	showGlobalBar   bool
+}
+
+// planListVerticalLayout allocates vertical height so the upper part (header,
+// repo heading, and job/repo list) always takes priority over lower chrome
+// (blank spacer and footer bars) when the terminal is short.
+func planListVerticalLayout(in verticalLayoutInput) listVerticalLayout {
+	pageSize := in.defaultPageSize
+	if pageSize <= 0 {
+		pageSize = jobsPerPage
+	}
+	wantRows := max(1, in.itemCount)
+
+	if in.availHeight <= 0 {
+		return listVerticalLayout{
+			showRepoHeading: in.hasRepoHeading,
+			spaciousRepo:    in.hasRepoHeading,
+			headerGap:       1,
+			maxRows:         pageSize,
+			spacerLines:     6,
+			showHelpBar:     true,
+			showGlobalBar:   true,
+		}
+	}
+
+	const (
+		headerH      = 1
+		maxSpacer    = 5
+		minFullRows  = 10
+		minHelpRows  = 7
+	)
+
+	topSpaciousH := headerH + 1 // header + blank line (repo picker)
+	topCompactH := headerH
+	if in.hasRepoHeading {
+		topSpaciousH = headerH + 4 // header + "" + repo + "" + ""
+		topCompactH = headerH + 1  // header + repo
+	}
+
+	fullFooterH := in.helpBarH + 1 + in.globalBarH
+	helpOnlyFooterH := in.helpBarH
+
+	// 1. Tall window: spacious top, full footer, responsive page size (>= defaultPageSize or all items).
+	if capRows := in.availHeight - topSpaciousH - in.regionChromeH - 2 - fullFooterH; capRows >= 1 && capRows >= min(wantRows, pageSize) {
+		renderedRows := min(wantRows, capRows)
+		used := topSpaciousH + in.regionChromeH + renderedRows + fullFooterH
+		return listVerticalLayout{
+			showRepoHeading: in.hasRepoHeading,
+			spaciousRepo:    in.hasRepoHeading,
+			headerGap:       1,
+			maxRows:         capRows,
+			spacerLines:     min(maxSpacer, max(2, in.availHeight-used)),
+			showHelpBar:     true,
+			showGlobalBar:   true,
+		}
+	}
+
+	// 2. Medium window: compact top, full footer, as long as a healthy number of rows fit.
+	if capRows := in.availHeight - topCompactH - in.regionChromeH - 1 - fullFooterH; capRows >= 1 && capRows >= min(wantRows, minFullRows) {
+		renderedRows := min(wantRows, capRows)
+		used := topCompactH + in.regionChromeH + renderedRows + fullFooterH
+		return listVerticalLayout{
+			showRepoHeading: in.hasRepoHeading,
+			spaciousRepo:    false,
+			headerGap:       0,
+			maxRows:         capRows,
+			spacerLines:     min(maxSpacer, max(1, in.availHeight-used)),
+			showHelpBar:     true,
+			showGlobalBar:   true,
+		}
+	}
+
+	// 3. Short window: drop the global CTRL+C footer first to preserve list rows.
+	if capRows := in.availHeight - topCompactH - in.regionChromeH - 1 - helpOnlyFooterH; capRows >= 1 && capRows >= min(wantRows, minHelpRows) {
+		return listVerticalLayout{
+			showRepoHeading: in.hasRepoHeading,
+			spaciousRepo:    false,
+			headerGap:       0,
+			maxRows:         capRows,
+			spacerLines:     1,
+			showHelpBar:     true,
+			showGlobalBar:   false,
+		}
+	}
+
+	// 4. Very short window: drop footer completely so upper content gets the whole height.
+	if capRows := in.availHeight - topCompactH - in.regionChromeH; capRows >= 1 {
+		return listVerticalLayout{
+			showRepoHeading: in.hasRepoHeading,
+			spaciousRepo:    false,
+			headerGap:       0,
+			maxRows:         capRows,
+			spacerLines:     0,
+			showHelpBar:     false,
+			showGlobalBar:   false,
+		}
+	}
+
+	// 5. Extreme slit: drop repo heading too and keep header + Jobs region at the top.
+	capRows := max(1, in.availHeight-headerH-in.regionChromeH)
+	return listVerticalLayout{
+		showRepoHeading: false,
+		spaciousRepo:    false,
+		headerGap:       0,
+		maxRows:         capRows,
+		spacerLines:     0,
+		showHelpBar:     false,
+		showGlobalBar:   false,
+	}
+}
+
+func clampTopLines(s string, maxLines int) string {
+	if maxLines <= 0 {
+		return s
+	}
+	lines := strings.Split(s, "\n")
+	if len(lines) <= maxLines {
+		return s
+	}
+	return strings.Join(lines[:maxLines], "\n")
+}

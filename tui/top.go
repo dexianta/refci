@@ -4,7 +4,6 @@ import (
 	"context"
 	"dexianta/refci/core"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -110,6 +109,7 @@ func (m topModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.logsModel, cmd, _ = m.logsModel.Update(msg)
+		m.resizeLogs()
 		return m, cmd
 	case tea.KeyMsg:
 		if m.mode == topModeRepoPicker {
@@ -145,6 +145,7 @@ func (m topModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(tickCmd(), cmd1)
 	case statusEventMsg:
 		m.logsModel, cmd, _ = m.logsModel.Update(msg)
+		m.resizeLogs()
 		return m, tea.Batch(waitStatusCmd(m.statusCh), cmd)
 	}
 
@@ -217,36 +218,104 @@ func (m topModel) View() string {
 
 	innerWidth := max(1, m.width-appStyle.GetHorizontalFrameSize())
 	header := ansi.Truncate(m.header(), innerWidth, "")
+	globalBar := m.globalFooterBar()
 	if m.mode == topModeRepoPicker {
-		return appStyle.Render(strings.Join([]string{
-			header,
-			"",
-			m.renderRepoPicker(),
-			"\n\n\n\n\n",
-			lipgloss.JoinVertical(lipgloss.Top, m.repoPickerHelp(), "", globalFooter),
-		}, "\n"))
+		helpBar := m.repoPickerHelp()
+		vLayout := m.repoPickerVerticalLayout(helpBar, globalBar)
+		parts := []string{header}
+		for i := 0; i < vLayout.headerGap; i++ {
+			parts = append(parts, "")
+		}
+		parts = append(parts, m.renderRepoPicker(vLayout.maxRows))
+		parts = appendVerticalFooter(parts, vLayout, helpBar, globalBar)
+		return clampTopLines(appStyle.Render(strings.Join(parts, "\n")), m.height)
 	}
 
 	if m.logsModel.mode != logsModeList {
 		return m.logDetailView(m.logsModel.View())
 	}
 
-	body := m.logsModel.View()
-	footer := lipgloss.JoinVertical(lipgloss.Top, m.logsFooter(), "", globalFooter)
+	helpBar := m.logsFooter()
+	vLayout := m.jobListVerticalLayout(helpBar, globalBar)
+	logs := m.logsModel
+	logs.listPageSize = vLayout.maxRows
+	body := logs.View()
+
 	repo := m.repo
 	if repo == "" {
 		repo = allReposLabel
 	}
 	repoHeading := ansi.Truncate(">> "+repo, innerWidth, "…")
-	repoLabel := sectionTitleStyle.Render(fmt.Sprint("\n", repoHeading, "\n"))
-	return appStyle.Render(strings.Join([]string{
-		header,
-		repoLabel,
-		"",
-		body,
-		"\n\n\n\n\n",
-		footer,
-	}, "\n"))
+
+	parts := []string{header}
+	if vLayout.showRepoHeading {
+		if vLayout.spaciousRepo {
+			parts = append(parts, "", sectionTitleStyle.Render(repoHeading), "", "")
+		} else {
+			parts = append(parts, sectionTitleStyle.Render(repoHeading))
+		}
+	}
+	parts = append(parts, body)
+	parts = appendVerticalFooter(parts, vLayout, helpBar, globalBar)
+	return clampTopLines(appStyle.Render(strings.Join(parts, "\n")), m.height)
+}
+
+func appendVerticalFooter(parts []string, vLayout listVerticalLayout, helpBar, globalBar string) []string {
+	if !vLayout.showHelpBar && !vLayout.showGlobalBar {
+		return parts
+	}
+	for i := 0; i < vLayout.spacerLines; i++ {
+		parts = append(parts, "")
+	}
+	switch {
+	case vLayout.showHelpBar && vLayout.showGlobalBar:
+		parts = append(parts, lipgloss.JoinVertical(lipgloss.Top, helpBar, "", globalBar))
+	case vLayout.showHelpBar:
+		parts = append(parts, helpBar)
+	default:
+		parts = append(parts, globalBar)
+	}
+	return parts
+}
+
+func (m topModel) globalFooterBar() string {
+	return renderFooterHints(m.logsModel.width, renderHint("CTRL+C", "quit"))
+}
+
+func (m topModel) jobListVerticalLayout(helpBar, globalBar string) listVerticalLayout {
+	availH := 0
+	if m.height > 0 {
+		availH = max(1, m.height-appStyle.GetVerticalFrameSize())
+	}
+	return planListVerticalLayout(verticalLayoutInput{
+		availHeight:     availH,
+		hasRepoHeading:  true,
+		regionChromeH:   m.logsModel.jobListRegionChromeHeight(),
+		helpBarH:        lipgloss.Height(helpBar),
+		globalBarH:      lipgloss.Height(globalBar),
+		itemCount:       len(m.logsModel.jobs),
+		defaultPageSize: jobsPerPage,
+	})
+}
+
+func (m topModel) repoPickerVerticalLayout(helpBar, globalBar string) listVerticalLayout {
+	availH := 0
+	if m.height > 0 {
+		availH = max(1, m.height-appStyle.GetVerticalFrameSize())
+	}
+	chromeH := regionFocusedStyle.GetVerticalFrameSize() + 2
+	if strings.TrimSpace(m.repoListErr) != "" {
+		chromeH += 3
+	}
+	return planListVerticalLayout(verticalLayoutInput{
+		availHeight:     availH,
+		hasRepoHeading:  false,
+		regionChromeH:   chromeH,
+		helpBarH:        lipgloss.Height(helpBar),
+		globalBarH:      lipgloss.Height(globalBar),
+		itemCount:       len(m.repos),
+		defaultPageSize: max(1, len(m.repos)),
+	})
 }
 
 func (m topModel) header() string {
@@ -266,17 +335,26 @@ func (m *topModel) resizeLogs() {
 	}
 	if m.height > 0 {
 		m.logsModel.height = max(1, m.height-lipgloss.Height(m.logDetailView(""))+1)
+		m.logsModel.listPageSize = m.jobListVerticalLayout(m.logsFooter(), m.globalFooterBar()).maxRows
 	}
 	m.logsModel.clampLogOffset()
 }
 
-func (m topModel) renderRepoPicker() string {
+func (m topModel) renderRepoPicker(maxRows int) string {
+	rowMaxWidth := 0
 	repoWidth := 48
 	if m.logsModel.width > 0 {
-		repoWidth = min(48, max(1, m.logsModel.width-regionFocusedStyle.GetHorizontalFrameSize()-2))
+		rowMaxWidth = max(1, m.logsModel.width-regionFocusedStyle.GetHorizontalFrameSize())
+		repoWidth = min(48, max(1, rowMaxWidth-2))
 	}
-	lines := make([]string, 0, len(m.repos))
-	for i, repo := range m.repos {
+	start, end := 0, len(m.repos)
+	if maxRows > 0 && len(m.repos) > maxRows {
+		start = m.selectedRepo / maxRows * maxRows
+		end = min(len(m.repos), start+maxRows)
+	}
+	lines := make([]string, 0, end-start)
+	for i := start; i < end; i++ {
+		repo := m.repos[i]
 		if repo == "" {
 			repo = allReposLabel
 		}
@@ -292,8 +370,11 @@ func (m topModel) renderRepoPicker() string {
 	}
 
 	help := ""
-	if strings.TrimSpace(m.repoListErr) != "" {
-		help = errorStyle.Render(m.repoListErr)
+	if errMsg := strings.TrimSpace(m.repoListErr); errMsg != "" {
+		if rowMaxWidth > 0 && ansi.StringWidth(errMsg) > rowMaxWidth {
+			errMsg = ansi.Truncate(errMsg, rowMaxWidth, "…")
+		}
+		help = errorStyle.Render(errMsg)
 	}
 	return renderRegion("Repos", []string{strings.Join(lines, "\n")}, help, true)
 }
