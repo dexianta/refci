@@ -215,7 +215,8 @@ func (m topModel) View() string {
 		return "loading..."
 	}
 
-	header := m.header()
+	innerWidth := max(1, m.width-appStyle.GetHorizontalFrameSize())
+	header := ansi.Truncate(m.header(), innerWidth, "")
 	if m.mode == topModeRepoPicker {
 		return appStyle.Render(strings.Join([]string{
 			header,
@@ -236,7 +237,8 @@ func (m topModel) View() string {
 	if repo == "" {
 		repo = allReposLabel
 	}
-	repoLabel := sectionTitleStyle.Render(fmt.Sprint("\n", ">> "+repo, "\n"))
+	repoHeading := ansi.Truncate(">> "+repo, innerWidth, "…")
+	repoLabel := sectionTitleStyle.Render(fmt.Sprint("\n", repoHeading, "\n"))
 	return appStyle.Render(strings.Join([]string{
 		header,
 		repoLabel,
@@ -259,18 +261,26 @@ func (m topModel) logDetailView(body string) string {
 }
 
 func (m *topModel) resizeLogs() {
-	m.logsModel.width = max(1, m.width-appStyle.GetHorizontalFrameSize())
-	m.logsModel.height = max(1, m.height-lipgloss.Height(m.logDetailView(""))+1)
+	if m.width > 0 {
+		m.logsModel.width = max(1, m.width-appStyle.GetHorizontalFrameSize())
+	}
+	if m.height > 0 {
+		m.logsModel.height = max(1, m.height-lipgloss.Height(m.logDetailView(""))+1)
+	}
 	m.logsModel.clampLogOffset()
 }
 
 func (m topModel) renderRepoPicker() string {
+	repoWidth := 48
+	if m.logsModel.width > 0 {
+		repoWidth = min(48, max(1, m.logsModel.width-regionFocusedStyle.GetHorizontalFrameSize()-2))
+	}
 	lines := make([]string, 0, len(m.repos))
 	for i, repo := range m.repos {
 		if repo == "" {
 			repo = allReposLabel
 		}
-		line := fixedCell(repo, 48)
+		line := fitCell(repo, repoWidth)
 		if i == m.selectedRepo {
 			lines = append(lines, selectedItemStyle.Render("> "+line))
 		} else {
@@ -289,7 +299,8 @@ func (m topModel) renderRepoPicker() string {
 }
 
 func (m topModel) repoPickerHelp() string {
-	return footerBarStyle.Render(
+	return renderFooterHints(
+		m.logsModel.width,
 		renderHint("UP/DOWN", "move"),
 		renderHint("ENTER", "monitor"),
 		renderHint("R", "refresh"),
@@ -300,7 +311,8 @@ func (m topModel) logsFooter() string {
 	if !m.pickerEnabled || m.logsModel.mode != logsModeList {
 		return m.logsModel.help()
 	}
-	return footerBarStyle.Render(
+	return renderFooterHints(
+		m.logsModel.width,
 		renderHint("UP/DOWN", "move"),
 		renderHint("LEFT/RIGHT", "page"),
 		renderHint("ENTER", "job log"),

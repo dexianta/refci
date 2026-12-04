@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestLogsPagination(t *testing.T) {
@@ -114,5 +116,167 @@ func TestRestartJobStatuses(t *testing.T) {
 				t.Fatal("restart request not delivered")
 			}
 		})
+	}
+}
+
+func sampleJobsForLayoutTest(now time.Time) []core.Job {
+	return []core.Job{
+		{
+			Repo:         "causalfoundry/microset",
+			Name:         "deploy-push",
+			Branch:       "main",
+			SHA:          "013b724b9999",
+			CommitAuthor: "dexian",
+			Status:       core.StatusFinished,
+			Start:        now.Add(-5 * time.Minute),
+			End:          now.Add(-4*time.Minute - 48*time.Second),
+		},
+		{
+			Repo:         "causalfoundry/charm-api",
+			Name:         "ngl-dev-dbmigration",
+			Branch:       "dev",
+			SHA:          "2a07ba6b1111",
+			CommitAuthor: "Moiz Hassan Khan",
+			Status:       core.StatusFailed,
+			Start:        now.Add(-14 * time.Minute),
+			End:          now.Add(-12*time.Minute - 40*time.Second),
+		},
+		{
+			Repo:         "causalfoundry/m2m-charm",
+			Name:         "ngl-central-dev",
+			Branch:       "main",
+			SHA:          "2f6562f72222",
+			CommitAuthor: "Moiz Hassan Khan",
+			Status:       core.StatusRunning,
+			Start:        now.Add(-45 * time.Second),
+		},
+	}
+}
+
+func TestJobListResponsiveColumnsAndFit(t *testing.T) {
+	now := time.Now()
+	jobs := sampleJobsForLayoutTest(now)
+
+	for _, repo := range []string{"", "causalfoundry/charm-api"} {
+		for _, width := range []int{140, 110, 98, 80, 68, 56, 44, 34} {
+			name := fmt.Sprintf("all-repos-%d", width)
+			if repo != "" {
+				name = fmt.Sprintf("single-repo-%d", width)
+			}
+			t.Run(name, func(t *testing.T) {
+				m := newRepoPickerModel(nil, nil, nil, nil)
+				if repo != "" {
+					m = newModel(repo, nil, nil, nil, nil)
+				}
+				m.logsModel.jobs = jobs
+				next, _ := m.Update(tea.WindowSizeMsg{Width: width, Height: 35})
+				m = next.(topModel)
+
+				view := m.View()
+				if got := lipgloss.Width(view); got > width {
+					t.Fatalf("rendered width %d exceeds terminal width %d\n%s", got, width, ansi.Strip(view))
+				}
+
+				plain := ansi.Strip(view)
+				// Branch and status are always prioritized and visible.
+				if !strings.Contains(plain, "main") || !strings.Contains(plain, "dev") {
+					t.Fatalf("branch missing at width %d:\n%s", width, plain)
+				}
+				if width >= 44 {
+					for _, status := range []string{"FINISHED", "FAILED", "RUNNING"} {
+						if !strings.Contains(plain, status) {
+							t.Fatalf("full status %s missing at width %d:\n%s", status, width, plain)
+						}
+					}
+				} else {
+					for _, pair := range [][2]string{{"FINISHED", "OK"}, {"FAILED", "FAIL"}, {"RUNNING", "RUN"}} {
+						if !strings.Contains(plain, pair[0]) && !strings.Contains(plain, pair[1]) {
+							t.Fatalf("status %s/%s missing at width %d:\n%s", pair[0], pair[1], width, plain)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestJobListDropsLowerPriorityColumnsFirst(t *testing.T) {
+	now := time.Now()
+	jobs := sampleJobsForLayoutTest(now)
+
+	// Wide (140 cols): includes author, sha, branch, status, elapsed, time ago.
+	m := newRepoPickerModel(nil, nil, nil, nil)
+	m.logsModel.jobs = jobs
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 140, Height: 35})
+	widePlain := ansi.Strip(next.(topModel).View())
+	for _, want := range []string{"causalfoundry / microset", "013b724b", "Moiz Hassan Kh", "FINISHED", "FAILED", "1m20s", "5m ago"} {
+		if !strings.Contains(widePlain, want) {
+			t.Fatalf("wide view missing %q:\n%s", want, widePlain)
+		}
+	}
+
+	// Medium-small (98 cols): drops author first, keeps status, branch, elapsed, time ago, and wraps footer cleanly.
+	next, _ = m.Update(tea.WindowSizeMsg{Width: 98, Height: 35})
+	medPlain := ansi.Strip(next.(topModel).View())
+	if strings.Contains(medPlain, "Moiz Hassan") {
+		t.Fatalf("98-col view should drop author column:\n%s", medPlain)
+	}
+	for _, want := range []string{"deploy-push", "ngl-dev-dbmigration", "main", "dev", "FINISHED", "FAILED", "1m20s", "5m ago", "repos"} {
+		if !strings.Contains(medPlain, want) {
+			t.Fatalf("98-col view missing %q:\n%s", want, medPlain)
+		}
+	}
+
+	// Half-screen (80 cols): drops author and sha, shortens unique org/repo to basename, keeps status/branch/elapsed/ago.
+	next, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 35})
+	smallPlain := ansi.Strip(next.(topModel).View())
+	for _, dropped := range []string{"Moiz Hassan", "013b724b", "2a07ba6b"} {
+		if strings.Contains(smallPlain, dropped) {
+			t.Fatalf("80-col view should drop %q:\n%s", dropped, smallPlain)
+		}
+	}
+	for _, want := range []string{"microset", "charm-api", "m2m-charm", "ngl-dev-dbmigration", "main", "dev", "FINISHED", "FAILED", "1m20s", "5m ago"} {
+		if !strings.Contains(smallPlain, want) {
+			t.Fatalf("80-col view missing %q:\n%s", want, smallPlain)
+		}
+	}
+
+	// Narrow (56 cols): focuses on core columns (repo, name, branch, status).
+	next, _ = m.Update(tea.WindowSizeMsg{Width: 56, Height: 35})
+	narrowPlain := ansi.Strip(next.(topModel).View())
+	if strings.Contains(narrowPlain, "5m ago") || strings.Contains(narrowPlain, "1m20s") {
+		t.Fatalf("56-col view should drop elapsed and time ago:\n%s", narrowPlain)
+	}
+	for _, want := range []string{"microset", "charm-api", "main", "dev", "FINISHED", "FAILED", "RUNNING"} {
+		if !strings.Contains(narrowPlain, want) {
+			t.Fatalf("56-col view missing %q:\n%s", want, narrowPlain)
+		}
+	}
+}
+
+func TestJobListPreservesOrgWhenRepoBasenamesCollide(t *testing.T) {
+	now := time.Now()
+	jobs := []core.Job{
+		{
+			Repo:   "acme/service-api-long-name",
+			Name:   "deploy",
+			Branch: "main",
+			Status: core.StatusFinished,
+			Start:  now.Add(-3 * time.Minute),
+			End:    now.Add(-2 * time.Minute),
+		},
+		{
+			Repo:   "beta/service-api-long-name",
+			Name:   "deploy",
+			Branch: "dev",
+			Status: core.StatusFailed,
+			Start:  now.Add(-4 * time.Minute),
+			End:    now.Add(-3 * time.Minute),
+		},
+	}
+
+	layout := planJobColumns(72, true, jobs, now)
+	if layout.compactRepo {
+		t.Fatal("compactRepo should be false when different orgs share the same repo basename")
 	}
 }

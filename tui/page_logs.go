@@ -10,6 +10,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type logsViewMode int
@@ -294,7 +295,7 @@ func (m logsModel) help() string {
 		renderHint("R", "restart"),
 		renderHint("C", "cancel"),
 	}
-	return footerBarStyle.Render(hints...)
+	return renderFooterHints(m.width, hints...)
 }
 
 const (
@@ -307,47 +308,87 @@ const (
 	elapsedColWidth    = 7
 )
 
+func (m logsModel) jobListContentWidth() int {
+	if m.width <= 0 {
+		return 0
+	}
+	// Inside regionFocusedStyle padding, each row has a 2-char selection prefix.
+	return max(1, m.width-regionFocusedStyle.GetHorizontalFrameSize()-2)
+}
+
 func (m logsModel) renderJobList() string {
 	start := m.selected / jobsPerPage * jobsPerPage
 	end := min(len(m.jobs), start+jobsPerPage)
 	lines := make([]string, 0, end-start)
 	now := time.Now()
+	contentWidth := m.jobListContentWidth()
+	layout := planJobColumns(contentWidth, m.repo == "", m.jobs, now)
+	formatCell := fitCell
+	if layout.fullDefault {
+		formatCell = fixedCell
+	}
+	rowMaxWidth := 0
+	if m.width > 0 {
+		rowMaxWidth = max(1, m.width-regionFocusedStyle.GetHorizontalFrameSize())
+	}
+
 	for i, j := range m.jobs[start:end] {
 		selected := start+i == m.selected
-		cells := make([]string, 0, 8)
-		if m.repo == "" {
-			repoCell := fixedCell(strings.ReplaceAll(j.Repo, "/", " / "), repoColWidth)
-			if !selected {
-				repoCell = actionNameStyle(j.Repo, nil).Render(repoCell)
+		cells := make([]string, 0, len(layout.cols))
+		for _, col := range layout.cols {
+			switch col.id {
+			case colRepo:
+				cell := formatCell(formatRepoForLayout(j.Repo, layout), col.width)
+				if !selected {
+					cell = actionNameStyle(j.Repo, nil).Render(cell)
+				}
+				cells = append(cells, cell)
+			case colName:
+				cell := formatCell(j.Name, col.width)
+				if !selected && strings.TrimSpace(j.Name) != "" {
+					cell = actionNameStyle(j.Name, m.actionNameColors).Render(cell)
+				}
+				cells = append(cells, cell)
+			case colBranch:
+				cells = append(cells, formatCell(j.Branch, col.width))
+			case colSHA:
+				cells = append(cells, formatCell(core.ShortSHA(j.SHA), col.width))
+			case colAuthor:
+				cells = append(cells, formatCell(displayCommitAuthor(j.CommitAuthor), col.width))
+			case colStatus:
+				tag := statusTag(j.Status)
+				if layout.compactStatus {
+					tag = shortStatusTag(j.Status)
+				}
+				cell := formatCell(tag, col.width)
+				if !selected {
+					cell = statusStyle(j.Status).Render(cell)
+				}
+				cells = append(cells, cell)
+			case colElapsed:
+				cells = append(cells, formatCell(elapsedForJob(now, j), col.width))
+			case colAgo:
+				ago := timeAgo(now, j.Start)
+				if col.width > 0 {
+					ago = formatCell(ago, col.width)
+				}
+				cells = append(cells, ago)
 			}
-			cells = append(cells, repoCell)
 		}
-		nameCell := fixedCell(j.Name, actionNameColWidth)
-		branchCell := fixedCell(j.Branch, branchColWidth)
-		shaCell := fixedCell(core.ShortSHA(j.SHA), shaColWidth)
-		authorCell := fixedCell(displayCommitAuthor(j.CommitAuthor), authorColWidth)
-		statusCell := fixedCell(statusTag(j.Status), statusColWidth)
-		elapsedCell := fixedCell(elapsedForJob(now, j), elapsedColWidth)
-		if !selected {
-			nameCell = m.renderActionName(j.Name, actionNameColWidth)
-			statusCell = renderStatusCell(j.Status, statusColWidth)
-		}
-
-		cells = append(cells,
-			nameCell,
-			branchCell,
-			shaCell,
-			authorCell,
-			statusCell,
-			elapsedCell,
-			timeAgo(now, j.Start),
-		)
-		line := strings.Join(cells, "  ")
+		line := strings.Join(cells, layout.sep)
 
 		if selected {
-			lines = append(lines, selectedItemStyle.Render("> "+line))
+			row := "> " + line
+			if rowMaxWidth > 0 {
+				row = ansi.Truncate(row, rowMaxWidth, "")
+			}
+			lines = append(lines, selectedItemStyle.Render(row))
 		} else {
-			lines = append(lines, "  "+line)
+			row := "  " + line
+			if rowMaxWidth > 0 {
+				row = ansi.Truncate(row, rowMaxWidth, "")
+			}
+			lines = append(lines, row)
 		}
 	}
 	if len(lines) == 0 {
@@ -356,24 +397,23 @@ func (m logsModel) renderJobList() string {
 
 	help := ""
 	if m.statusMsg != "" {
+		msg := m.statusMsg
+		if rowMaxWidth > 0 && ansi.StringWidth(msg) > rowMaxWidth {
+			msg = ansi.Truncate(msg, rowMaxWidth, "…")
+		}
 		if m.statusInErr {
-			help = errorStyle.Render(m.statusMsg)
+			help = errorStyle.Render(msg)
 		} else {
-			help = successStyle.Render(m.statusMsg)
+			help = successStyle.Render(msg)
 		}
 	}
 
 	pageCount := max(1, (len(m.jobs)+jobsPerPage-1)/jobsPerPage)
 	title := fmt.Sprintf("Jobs (page %d/%d)", start/jobsPerPage+1, pageCount)
-	return renderRegion(title, []string{strings.Join(lines, "\n")}, help, true)
-}
-
-func (m logsModel) renderActionName(name string, width int) string {
-	cell := fixedCell(name, width)
-	if strings.TrimSpace(name) == "" {
-		return cell
+	if rowMaxWidth > 0 && ansi.StringWidth(title) > rowMaxWidth {
+		title = ansi.Truncate(title, rowMaxWidth, "…")
 	}
-	return actionNameStyle(name, m.actionNameColors).Render(cell)
+	return renderRegion(title, []string{strings.Join(lines, "\n")}, help, true)
 }
 
 func actionNameStyle(name string, assigned map[string]lipgloss.Color) lipgloss.Style {
@@ -515,10 +555,6 @@ func statusTag(v string) string {
 	default:
 		return strings.ToUpper(v)
 	}
-}
-
-func renderStatusCell(v string, width int) string {
-	return statusStyle(v).Render(fixedCell(statusTag(v), width))
 }
 
 func statusStyle(v string) lipgloss.Style {
