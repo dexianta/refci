@@ -1,0 +1,1263 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>refci — zero-overhead CI</title>
+<style>
+  :root {
+    --bg: #0c0f14;
+    --surface: #131820;
+    --surface-2: #1a212c;
+    --surface-hover: #1e2633;
+    --surface-selected: #253147;
+    --border: #252e3c;
+    --border-strong: #334155;
+    --text: #e6edf3;
+    --text-muted: #8b949e;
+    --text-dim: #656e7a;
+    --accent: #38bdf8;
+    --accent-bg: rgba(56, 189, 248, 0.12);
+    --ok: #4ade80;
+    --ok-bg: rgba(74, 222, 128, 0.12);
+    --fail: #f87171;
+    --fail-bg: rgba(248, 113, 113, 0.14);
+    --run: #facc15;
+    --run-bg: rgba(250, 204, 21, 0.14);
+    --pend: #60a5fa;
+    --pend-bg: rgba(96, 165, 250, 0.14);
+    --canc: #94a3b8;
+    --canc-bg: rgba(148, 163, 184, 0.12);
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .app {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    overflow: hidden;
+  }
+
+  /* Header */
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 18px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .brand-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: #0e7490;
+    color: #f8fafc;
+    font-family: var(--font-mono);
+    font-weight: 700;
+    font-size: 12.5px;
+    padding: 3px 9px;
+    border-radius: 5px;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+  }
+
+  .brand-sub {
+    color: var(--text-muted);
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .header-right {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+  }
+
+  .live-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--text-muted);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    padding: 4px 9px;
+    border-radius: 999px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .live-badge:hover { border-color: var(--border-strong); color: var(--text); }
+  .live-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--ok);
+    box-shadow: 0 0 0 0 rgba(74, 222, 128, 0.55);
+    animation: pulse 2.2s infinite;
+  }
+  .live-badge.paused .live-dot { background: var(--text-dim); animation: none; }
+  .live-badge.error .live-dot { background: var(--fail); animation: none; }
+
+  @keyframes pulse {
+    0% { box-shadow: 0 0 0 0 rgba(74, 222, 128, 0.55); }
+    70% { box-shadow: 0 0 0 6px rgba(74, 222, 128, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(74, 222, 128, 0); }
+  }
+
+  .user-pill {
+    font-size: 12px;
+    color: var(--text-muted);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    padding: 4px 9px;
+    border-radius: 6px;
+    max-width: 220px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* Toolbar */
+  .toolbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 10px 18px;
+    background: var(--bg);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+
+  select, input[type="search"], input[type="text"], button {
+    font-family: inherit;
+    font-size: 12.5px;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 5px 10px;
+    outline: none;
+    transition: border-color 120ms ease, background-color 120ms ease;
+  }
+
+  select:hover, input:hover, button:hover { border-color: var(--border-strong); }
+  select:focus, input:focus { border-color: var(--accent); }
+
+  button {
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button.primary { background: #0e7490; border-color: #0891b2; color: #fff; font-weight: 600; }
+  button.primary:hover:not(:disabled) { background: #0891b2; }
+  button.danger { color: var(--fail); border-color: rgba(248, 113, 113, 0.35); }
+  button.danger:hover:not(:disabled) { background: var(--fail-bg); border-color: var(--fail); }
+
+  .repo-select { min-width: 210px; font-family: var(--font-mono); font-size: 12px; }
+  .search-input { flex: 1; min-width: 170px; max-width: 320px; }
+
+  .status-pills {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+
+  .pill {
+    padding: 4px 9px;
+    border-radius: 999px;
+    font-size: 12px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+  }
+  .pill.active {
+    background: var(--accent-bg);
+    border-color: var(--accent);
+    color: var(--text);
+    font-weight: 600;
+  }
+  .pill .count {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    opacity: 0.78;
+    margin-left: 3px;
+  }
+
+  /* Main split layout */
+  .main {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .jobs-pane {
+    flex: 1;
+    min-width: 0;
+    overflow: auto;
+  }
+
+  .main.has-detail .jobs-pane {
+    flex: 0 0 48%;
+    border-right: 1px solid var(--border);
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: auto;
+  }
+
+  thead th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    text-align: left;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-dim);
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    padding: 8px 12px;
+    white-space: nowrap;
+  }
+
+  tbody tr {
+    border-bottom: 1px solid rgba(37, 46, 60, 0.65);
+    cursor: pointer;
+    transition: background-color 80ms ease;
+  }
+  tbody tr:hover { background: var(--surface-hover); }
+  tbody tr.selected { background: var(--surface-selected); }
+
+  td {
+    padding: 8px 12px;
+    white-space: nowrap;
+    vertical-align: middle;
+  }
+
+  .col-mono { font-family: var(--font-mono); font-size: 12px; }
+  .col-muted { color: var(--text-muted); }
+  .col-repo { font-family: var(--font-mono); font-weight: 600; font-size: 12px; }
+  .col-job { font-family: var(--font-mono); font-weight: 600; font-size: 12.5px; }
+  .col-branch {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text);
+    max-width: 160px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .col-author {
+    max-width: 140px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--text-muted);
+  }
+
+  .status-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    padding: 2px 7px;
+    border-radius: 5px;
+    text-transform: uppercase;
+  }
+  .status-finished { color: var(--ok); background: var(--ok-bg); }
+  .status-failed { color: var(--fail); background: var(--fail-bg); }
+  .status-running { color: var(--run); background: var(--run-bg); }
+  .status-pending { color: var(--pend); background: var(--pend-bg); }
+  .status-canceled { color: var(--canc); background: var(--canc-bg); }
+
+  .spinner {
+    width: 8px;
+    height: 8px;
+    border: 1.5px solid currentColor;
+    border-right-color: transparent;
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .empty-state {
+    padding: 48px 20px;
+    text-align: center;
+    color: var(--text-muted);
+  }
+
+  /* Log detail pane */
+  .detail-pane {
+    display: none;
+    flex: 1;
+    min-width: 0;
+    flex-direction: column;
+    background: #0a0d12;
+  }
+  .main.has-detail .detail-pane { display: flex; }
+
+  .detail-header {
+    padding: 10px 14px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .detail-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .detail-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+
+  .detail-name {
+    font-family: var(--font-mono);
+    font-weight: 700;
+    font-size: 13.5px;
+  }
+
+  .detail-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+    font-size: 12px;
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+  }
+
+  .detail-controls {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .log-search {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: 1;
+    min-width: 160px;
+    max-width: 280px;
+  }
+  .log-search input { width: 100%; padding: 4px 8px; font-size: 12px; }
+  .match-info { font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); white-space: nowrap; }
+
+  .detail-msg {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--fail);
+    background: var(--fail-bg);
+    border: 1px solid rgba(248, 113, 113, 0.3);
+    border-radius: 5px;
+    padding: 6px 9px;
+  }
+
+  .log-container {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: 12px 14px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.5;
+    tab-size: 4;
+  }
+
+  .log-lines {
+    margin: 0;
+    white-space: pre;
+    color: #d4dce6;
+  }
+  .log-lines.wrap {
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .log-line {
+    display: block;
+    min-height: 1.5em;
+    padding: 0 4px;
+    border-radius: 2px;
+  }
+  .log-line.match { background: rgba(250, 204, 21, 0.16); }
+  .log-line.match-current { background: rgba(56, 189, 248, 0.28); outline: 1px solid rgba(56, 189, 248, 0.5); }
+
+  .jump-bottom {
+    position: sticky;
+    bottom: 12px;
+    float: right;
+    z-index: 3;
+    background: #0e7490;
+    color: #fff;
+    border-color: #0891b2;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+  }
+
+  .toast {
+    position: fixed;
+    bottom: 16px;
+    right: 16px;
+    background: var(--surface-2);
+    border: 1px solid var(--border-strong);
+    color: var(--text);
+    padding: 8px 13px;
+    border-radius: 7px;
+    font-size: 12.5px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    opacity: 0;
+    transform: translateY(6px);
+    pointer-events: none;
+    transition: opacity 150ms ease, transform 150ms ease;
+    z-index: 50;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+  .toast.err { border-color: var(--fail); color: var(--fail); }
+
+  /* Responsive: hide less-critical table columns on narrow widths, overlay detail pane */
+  .main.has-detail .col-sha,
+  .main.has-detail .col-author,
+  .main.has-detail .col-duration {
+    display: none;
+  }
+
+  @media (max-width: 1024px) {
+    .col-author { display: none; }
+    .main.has-detail .jobs-pane { display: none; }
+    .main.has-detail .detail-pane { flex: 1; }
+  }
+
+  @media (max-width: 720px) {
+    .col-sha, .col-duration { display: none; }
+    header { padding: 8px 12px; }
+    .toolbar { padding: 8px 12px; }
+    td, thead th { padding: 7px 8px; }
+    .brand-sub { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand">
+      <span class="brand-pill" id="versionPill">refci</span>
+      <span class="brand-sub">zero-overhead CI</span>
+    </div>
+    <div class="header-right">
+      <span class="user-pill" id="userPill" hidden></span>
+      <button class="live-badge" id="liveToggle" title="Toggle 2s auto-refresh">
+        <span class="live-dot"></span>
+        <span id="liveLabel">Live</span>
+      </button>
+    </div>
+  </header>
+
+  <div class="toolbar">
+    <select class="repo-select" id="repoSelect" aria-label="Filter by repository">
+      <option value="">All repositories</option>
+    </select>
+    <div class="status-pills" id="statusPills">
+      <button class="pill active" data-status="">All <span class="count" data-count=""></span></button>
+      <button class="pill" data-status="running">Running <span class="count" data-count="running"></span></button>
+      <button class="pill" data-status="failed">Failed <span class="count" data-count="failed"></span></button>
+      <button class="pill" data-status="finished">Finished <span class="count" data-count="finished"></span></button>
+      <button class="pill" data-status="pending">Pending <span class="count" data-count="pending"></span></button>
+      <button class="pill" data-status="canceled">Canceled <span class="count" data-count="canceled"></span></button>
+    </div>
+    <input type="search" class="search-input" id="searchInput" placeholder="Filter job, branch, SHA, author… (/)" autocomplete="off">
+    <button id="ciLogBtn" hidden title="View repository CI activity log">CI Log</button>
+    <button id="refreshBtn" title="Refresh now">Refresh</button>
+  </div>
+
+  <div class="main" id="mainSplit">
+    <div class="jobs-pane" id="jobsPane">
+      <table>
+        <thead>
+          <tr>
+            <th>Status</th>
+            <th class="col-repo-h">Repo</th>
+            <th>Job</th>
+            <th>Branch</th>
+            <th class="col-sha">Commit</th>
+            <th class="col-author">Author</th>
+            <th class="col-duration">Duration</th>
+            <th>Started</th>
+          </tr>
+        </thead>
+        <tbody id="jobsBody">
+          <tr><td colspan="8" class="empty-state">Loading jobs…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <section class="detail-pane" id="detailPane" aria-label="Log viewer">
+      <div class="detail-header">
+        <div class="detail-top">
+          <div class="detail-title">
+            <span id="detailStatus"></span>
+            <span class="detail-name" id="detailTitle"></span>
+          </div>
+          <div class="detail-controls">
+            <button id="restartBtn" hidden>Restart</button>
+            <button id="cancelBtn" class="danger" hidden>Cancel</button>
+            <button id="copyLinkBtn" title="Copy direct link">Copy link</button>
+            <a id="downloadLogLink" hidden><button type="button">Raw</button></a>
+            <button id="closeDetailBtn" title="Close (Esc)">✕</button>
+          </div>
+        </div>
+        <div class="detail-meta" id="detailMeta"></div>
+        <div class="detail-msg" id="detailMsg" hidden></div>
+        <div class="detail-controls">
+          <div class="log-search">
+            <input type="text" id="logSearchInput" placeholder="Search log…" autocomplete="off">
+            <span class="match-info" id="matchInfo"></span>
+            <button id="prevMatchBtn" title="Previous match">↑</button>
+            <button id="nextMatchBtn" title="Next match">↓</button>
+          </div>
+          <button id="followBtn">Follow: ON</button>
+          <button id="wrapBtn">Wrap: OFF</button>
+        </div>
+      </div>
+      <div class="log-container" id="logContainer">
+        <div class="log-lines" id="logLines"></div>
+        <button class="jump-bottom" id="jumpBottomBtn" hidden>↓ Jump to bottom</button>
+      </div>
+    </section>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  const state = {
+    info: { version: "", can_control: false, user: "" },
+    repos: [],
+    jobs: [],
+    repo: "",
+    status: "",
+    search: "",
+    live: true,
+    selectedRunID: "",
+    detailKind: "", // "job" | "ci"
+    detailRepo: "",
+    follow: true,
+    wrap: false,
+    logRaw: "",
+    logQuery: "",
+    logMatches: [],
+    logMatchIdx: -1,
+    es: null,
+    pollTimer: null,
+    tickTimer: null,
+    serverSkewMs: 0,
+  };
+
+  const el = {
+    versionPill: document.getElementById("versionPill"),
+    userPill: document.getElementById("userPill"),
+    liveToggle: document.getElementById("liveToggle"),
+    liveLabel: document.getElementById("liveLabel"),
+    repoSelect: document.getElementById("repoSelect"),
+    statusPills: document.getElementById("statusPills"),
+    searchInput: document.getElementById("searchInput"),
+    ciLogBtn: document.getElementById("ciLogBtn"),
+    refreshBtn: document.getElementById("refreshBtn"),
+    mainSplit: document.getElementById("mainSplit"),
+    jobsBody: document.getElementById("jobsBody"),
+    detailStatus: document.getElementById("detailStatus"),
+    detailTitle: document.getElementById("detailTitle"),
+    detailMeta: document.getElementById("detailMeta"),
+    detailMsg: document.getElementById("detailMsg"),
+    restartBtn: document.getElementById("restartBtn"),
+    cancelBtn: document.getElementById("cancelBtn"),
+    copyLinkBtn: document.getElementById("copyLinkBtn"),
+    downloadLogLink: document.getElementById("downloadLogLink"),
+    closeDetailBtn: document.getElementById("closeDetailBtn"),
+    logSearchInput: document.getElementById("logSearchInput"),
+    matchInfo: document.getElementById("matchInfo"),
+    prevMatchBtn: document.getElementById("prevMatchBtn"),
+    nextMatchBtn: document.getElementById("nextMatchBtn"),
+    followBtn: document.getElementById("followBtn"),
+    wrapBtn: document.getElementById("wrapBtn"),
+    logContainer: document.getElementById("logContainer"),
+    logLines: document.getElementById("logLines"),
+    jumpBottomBtn: document.getElementById("jumpBottomBtn"),
+    toast: document.getElementById("toast"),
+  };
+
+  let toastTimer = null;
+  function showToast(msg, isErr = false) {
+    el.toast.textContent = msg;
+    el.toast.className = "toast show" + (isErr ? " err" : "");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.toast.className = "toast"; }, 3000);
+  }
+
+  function escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  // Deterministic HSL color matching the TUI's golden-angle hash.
+  function stableColor(name) {
+    const s = String(name || "").trim().toLowerCase();
+    let hash = 2166136261 >>> 0;
+    for (let i = 0; i < s.length; i++) {
+      hash ^= s.charCodeAt(i);
+      hash = Math.imul(hash, 16777619) >>> 0;
+    }
+    const hue = (24 + 137.508 * hash) % 360;
+    return `hsl(${hue.toFixed(1)}, 70%, 66%)`;
+  }
+
+  function formatDuration(ms) {
+    if (!Number.isFinite(ms) || ms < 0) return "--";
+    const totalSec = Math.floor(ms / 1000);
+    if (totalSec < 60) return `${totalSec}s`;
+    const totalMin = Math.floor(totalSec / 60);
+    if (totalMin < 60) return `${totalMin}m${totalSec % 60}s`;
+    const totalHr = Math.floor(totalMin / 60);
+    if (totalHr < 24) return `${totalHr}h${totalMin % 60}m`;
+    return `${Math.floor(totalHr / 24)}d`;
+  }
+
+  function formatAgo(iso) {
+    if (!iso) return "--";
+    const t = Date.parse(iso);
+    if (Number.isNaN(t)) return "--";
+    const sec = Math.max(0, Math.floor((Date.now() + state.serverSkewMs - t) / 1000));
+    if (sec < 60) return `${sec}s ago`;
+    const min = Math.floor(sec / 60);
+    if (min < 60) return `${min}m ago`;
+    const hr = Math.floor(min / 60);
+    if (hr < 24) return `${hr}h ago`;
+    return `${Math.floor(hr / 24)}d ago`;
+  }
+
+  function formatAbsolute(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleString();
+  }
+
+  function statusBadgeHtml(status) {
+    const st = String(status || "unknown").toLowerCase();
+    const spin = (st === "running" || st === "pending") ? '<span class="spinner"></span>' : "";
+    return `<span class="status-badge status-${escapeHtml(st)}">${spin}${escapeHtml(st)}</span>`;
+  }
+
+  // Lightweight ANSI SGR -> HTML renderer (XSS-safe).
+  const ANSI_16 = [
+    "#475569", "#f87171", "#4ade80", "#facc15", "#60a5fa", "#c084fc", "#22d3ee", "#e2e8f0",
+    "#64748b", "#fca5a5", "#86efac", "#fde047", "#93c5fd", "#d8b4fe", "#67e8f9", "#f8fafc",
+  ];
+  function ansi256(n) {
+    if (n < 16) return ANSI_16[n] || "";
+    if (n >= 232) {
+      const v = 8 + (n - 232) * 10;
+      return `rgb(${v},${v},${v})`;
+    }
+    const idx = n - 16;
+    const r = Math.floor(idx / 36);
+    const g = Math.floor((idx % 36) / 6);
+    const b = idx % 6;
+    const step = (c) => (c === 0 ? 0 : 55 + c * 40);
+    return `rgb(${step(r)},${step(g)},${step(b)})`;
+  }
+
+  function ansiToHtml(text) {
+    // Strip non-SGR CSI/OSC sequences safely, keep SGR (\x1b[...m).
+    const clean = text
+      .replace(/\r/g, "")
+      .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+      .replace(/\x1b\[[0-9;?]*[A-LN-Za-z]/g, "");
+
+    const re = /\x1b\[([0-9;]*)m/g;
+    let out = "";
+    let lastIdx = 0;
+    let fg = "", bg = "", bold = false, dim = false, underline = false;
+    let spanOpen = false;
+
+    const emitText = (chunk) => {
+      if (!chunk) return;
+      if (spanOpen) { out += "</span>"; spanOpen = false; }
+      const styles = [];
+      if (fg) styles.push(`color:${fg}`);
+      if (bg) styles.push(`background:${bg}`);
+      if (bold) styles.push("font-weight:700");
+      if (dim) styles.push("opacity:0.65");
+      if (underline) styles.push("text-decoration:underline");
+      if (styles.length > 0) {
+        out += `<span style="${styles.join(";")}">`;
+        spanOpen = true;
+      }
+      out += escapeHtml(chunk);
+    };
+
+    let m;
+    while ((m = re.exec(clean)) !== null) {
+      emitText(clean.slice(lastIdx, m.index));
+      lastIdx = re.lastIndex;
+      const codes = m[1] === "" ? [0] : m[1].split(";").map((x) => parseInt(x, 10) || 0);
+      for (let i = 0; i < codes.length; i++) {
+        const c = codes[i];
+        if (c === 0) { fg = ""; bg = ""; bold = false; dim = false; underline = false; }
+        else if (c === 1) bold = true;
+        else if (c === 2) dim = true;
+        else if (c === 4) underline = true;
+        else if (c === 22) { bold = false; dim = false; }
+        else if (c === 24) underline = false;
+        else if (c >= 30 && c <= 37) fg = ANSI_16[c - 30];
+        else if (c === 39) fg = "";
+        else if (c >= 40 && c <= 47) bg = ANSI_16[c - 40];
+        else if (c === 49) bg = "";
+        else if (c >= 90 && c <= 97) fg = ANSI_16[c - 90 + 8];
+        else if (c >= 100 && c <= 107) bg = ANSI_16[c - 100 + 8];
+        else if (c === 38 && codes[i + 1] === 5 && i + 2 < codes.length) { fg = ansi256(codes[i + 2]); i += 2; }
+        else if (c === 48 && codes[i + 1] === 5 && i + 2 < codes.length) { bg = ansi256(codes[i + 2]); i += 2; }
+        else if (c === 38 && codes[i + 1] === 2 && i + 4 < codes.length) { fg = `rgb(${codes[i+2]},${codes[i+3]},${codes[i+4]})`; i += 4; }
+        else if (c === 48 && codes[i + 1] === 2 && i + 4 < codes.length) { bg = `rgb(${codes[i+2]},${codes[i+3]},${codes[i+4]})`; i += 4; }
+      }
+    }
+    emitText(clean.slice(lastIdx));
+    if (spanOpen) out += "</span>";
+    return out;
+  }
+
+  function stripAnsi(text) {
+    return text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/\r/g, "");
+  }
+
+  async function fetchInfo() {
+    const res = await fetch("/api/info");
+    if (!res.ok) return;
+    const data = await res.json();
+    state.info = data;
+    if (data.version) {
+      el.versionPill.textContent = `refci v${data.version}`;
+      document.title = `refci v${data.version}`;
+    }
+    if (data.user) {
+      el.userPill.textContent = data.user;
+      el.userPill.hidden = false;
+    }
+    if (data.server_time) {
+      state.serverSkewMs = Date.parse(data.server_time) - Date.now();
+    }
+  }
+
+  async function fetchRepos() {
+    const res = await fetch("/api/repos");
+    if (!res.ok) return;
+    const data = await res.json();
+    state.repos = data.repos || [];
+    const current = state.repo;
+    el.repoSelect.innerHTML = '<option value="">All repositories</option>' +
+      state.repos.map((r) => `<option value="${escapeHtml(r)}">${escapeHtml(r)}</option>`).join("");
+    el.repoSelect.value = current;
+    el.ciLogBtn.hidden = !state.repo;
+  }
+
+  async function fetchJobs() {
+    const params = new URLSearchParams();
+    if (state.repo) params.set("repo", state.repo);
+    if (state.search) params.set("q", state.search);
+    params.set("limit", "200");
+
+    try {
+      const res = await fetch(`/api/jobs?${params.toString()}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (data.server_time) {
+        state.serverSkewMs = Date.parse(data.server_time) - Date.now();
+      }
+      state.jobs = data.jobs || [];
+      el.liveToggle.classList.remove("error");
+      renderStatusCounts();
+      renderJobsTable();
+      if (state.detailKind === "job" && state.selectedRunID) {
+        const found = state.jobs.find((j) => j.run_id === state.selectedRunID);
+        if (found) renderDetailMeta(found);
+      }
+    } catch (err) {
+      el.liveToggle.classList.add("error");
+    }
+  }
+
+  function renderStatusCounts() {
+    const counts = { "": state.jobs.length, running: 0, failed: 0, finished: 0, pending: 0, canceled: 0 };
+    for (const j of state.jobs) {
+      if (j.status in counts) counts[j.status]++;
+    }
+    for (const span of el.statusPills.querySelectorAll("[data-count]")) {
+      const k = span.getAttribute("data-count");
+      span.textContent = counts[k] > 0 ? counts[k] : "";
+    }
+  }
+
+  function filteredJobs() {
+    if (!state.status) return state.jobs;
+    return state.jobs.filter((j) => j.status === state.status);
+  }
+
+  function renderJobsTable() {
+    const hideRepo = Boolean(state.repo);
+    document.querySelectorAll(".col-repo-h").forEach((th) => { th.style.display = hideRepo ? "none" : ""; });
+
+    const list = filteredJobs();
+    if (list.length === 0) {
+      el.jobsBody.innerHTML = `<tr><td colspan="8" class="empty-state">No matching jobs.</td></tr>`;
+      return;
+    }
+
+    const nowMs = Date.now() + state.serverSkewMs;
+    const rows = list.map((j) => {
+      const selected = state.detailKind === "job" && j.run_id === state.selectedRunID ? " selected" : "";
+      const durMs = (j.status === "running" || j.status === "pending") && j.start_at
+        ? Math.max(0, nowMs - Date.parse(j.start_at))
+        : j.duration_ms;
+      const repoCell = hideRepo ? "" : `<td class="col-repo" style="color:${stableColor(j.repo)}">${escapeHtml(j.repo.replace("/", " / "))}</td>`;
+      return `<tr class="${selected}" data-run-id="${escapeHtml(j.run_id)}">
+        <td>${statusBadgeHtml(j.status)}</td>
+        ${repoCell}
+        <td class="col-job" style="color:${stableColor(j.name)}">${escapeHtml(j.name)}</td>
+        <td class="col-branch" title="${escapeHtml(j.branch)}">${escapeHtml(j.branch)}</td>
+        <td class="col-mono col-muted col-sha" title="${escapeHtml(j.sha)}">${escapeHtml(j.short_sha || "")}</td>
+        <td class="col-author" title="${escapeHtml(j.commit_author || "-")}">${escapeHtml(j.commit_author || "-")}</td>
+        <td class="col-mono col-muted col-duration">${formatDuration(durMs)}</td>
+        <td class="col-mono col-muted" title="${escapeHtml(formatAbsolute(j.start_at))}">${formatAgo(j.start_at)}</td>
+      </tr>`;
+    }).join("");
+    el.jobsBody.innerHTML = rows;
+  }
+
+  function closeStream() {
+    if (state.es) {
+      state.es.close();
+      state.es = null;
+    }
+  }
+
+  function closeDetail() {
+    closeStream();
+    state.selectedRunID = "";
+    state.detailKind = "";
+    state.detailRepo = "";
+    state.logRaw = "";
+    el.mainSplit.classList.remove("has-detail");
+    if (location.hash) {
+      history.replaceState(null, "", location.pathname + location.search);
+    }
+    renderJobsTable();
+  }
+
+  async function openJobDetail(runID) {
+    closeStream();
+    state.detailKind = "job";
+    state.selectedRunID = runID;
+    state.logRaw = "";
+    state.follow = true;
+    updateFollowBtn();
+    el.mainSplit.classList.add("has-detail");
+    el.logLines.innerHTML = '<span class="log-line col-muted">Connecting to log stream…</span>';
+    if (location.hash !== `#run=${runID}`) {
+      history.replaceState(null, "", `#run=${encodeURIComponent(runID)}`);
+    }
+    renderJobsTable();
+
+    let job = state.jobs.find((j) => j.run_id === runID);
+    if (!job) {
+      const res = await fetch(`/api/jobs/${encodeURIComponent(runID)}`);
+      if (!res.ok) {
+        showToast("Job not found", true);
+        closeDetail();
+        return;
+      }
+      job = (await res.json()).job;
+    }
+    renderDetailMeta(job);
+
+    el.downloadLogLink.href = `/api/jobs/${encodeURIComponent(runID)}/log?download=1`;
+    el.downloadLogLink.hidden = false;
+
+    const es = new EventSource(`/api/jobs/${encodeURIComponent(runID)}/log/stream`);
+    state.es = es;
+    let receivedAny = false;
+
+    es.addEventListener("status", (ev) => {
+      try {
+        const updated = JSON.parse(ev.data);
+        renderDetailMeta(updated);
+      } catch {}
+    });
+
+    es.addEventListener("chunk", (ev) => {
+      receivedAny = true;
+      try {
+        const chunk = JSON.parse(ev.data);
+        if (chunk.reset) state.logRaw = chunk.data || "";
+        else state.logRaw += chunk.data || "";
+        renderLogContent();
+      } catch {}
+    });
+
+    es.addEventListener("done", () => {
+      if (!receivedAny && !state.logRaw) {
+        el.logLines.innerHTML = '<span class="log-line col-muted">(empty log)</span>';
+      }
+      closeStream();
+      fetchJobs();
+    });
+
+    es.addEventListener("error", () => {
+      if (es.readyState === EventSource.CLOSED) {
+        closeStream();
+      }
+    });
+  }
+
+  function openCILog(repo) {
+    if (!repo) return;
+    closeStream();
+    state.detailKind = "ci";
+    state.detailRepo = repo;
+    state.selectedRunID = "";
+    state.logRaw = "";
+    state.follow = true;
+    updateFollowBtn();
+    el.mainSplit.classList.add("has-detail");
+    el.detailStatus.innerHTML = '<span class="status-badge status-pending">CI LOG</span>';
+    el.detailTitle.textContent = repo;
+    el.detailMeta.innerHTML = `<span>Activity log (ci.log)</span>`;
+    el.detailMsg.hidden = true;
+    el.restartBtn.hidden = true;
+    el.cancelBtn.hidden = true;
+    el.downloadLogLink.href = `/api/ci-log?repo=${encodeURIComponent(repo)}&download=1`;
+    el.downloadLogLink.hidden = false;
+    el.logLines.innerHTML = '<span class="log-line col-muted">Streaming CI activity log…</span>';
+    renderJobsTable();
+
+    const es = new EventSource(`/api/ci-log/stream?repo=${encodeURIComponent(repo)}`);
+    state.es = es;
+    es.addEventListener("chunk", (ev) => {
+      try {
+        const chunk = JSON.parse(ev.data);
+        if (chunk.reset) state.logRaw = chunk.data || "";
+        else state.logRaw += chunk.data || "";
+        renderLogContent();
+      } catch {}
+    });
+  }
+
+  function renderDetailMeta(job) {
+    el.detailStatus.innerHTML = statusBadgeHtml(job.status);
+    el.detailTitle.innerHTML = `<span style="color:${stableColor(job.repo)}">${escapeHtml(job.repo)}</span> / <span style="color:${stableColor(job.name)}">${escapeHtml(job.name)}</span>`;
+    const nowMs = Date.now() + state.serverSkewMs;
+    const durMs = (job.status === "running" || job.status === "pending") && job.start_at
+      ? Math.max(0, nowMs - Date.parse(job.start_at))
+      : job.duration_ms;
+
+    el.detailMeta.innerHTML = [
+      `<span>branch: <b>${escapeHtml(job.branch)}</b></span>`,
+      `<span>sha: <b>${escapeHtml(job.short_sha || "-")}</b></span>`,
+      `<span>author: ${escapeHtml(job.commit_author || "-")}</span>`,
+      `<span>duration: ${formatDuration(durMs)}</span>`,
+      `<span>started: ${escapeHtml(formatAbsolute(job.start_at) || "--")}</span>`,
+    ].join("");
+
+    if (job.msg && job.status === "failed") {
+      el.detailMsg.textContent = job.msg;
+      el.detailMsg.hidden = false;
+    } else {
+      el.detailMsg.hidden = true;
+    }
+
+    const canRestart = state.info.can_control && ["finished", "failed", "canceled"].includes(job.status);
+    const canCancel = state.info.can_control && ["running", "pending"].includes(job.status);
+    el.restartBtn.hidden = !canRestart;
+    el.cancelBtn.hidden = !canCancel;
+  }
+
+  function renderLogContent() {
+    const raw = state.logRaw;
+    if (!raw) {
+      el.logLines.innerHTML = '<span class="log-line col-muted">(empty log)</span>';
+      updateMatchInfo();
+      return;
+    }
+    const lines = raw.split("\n");
+    const q = state.logQuery.trim().toLowerCase();
+    state.logMatches = [];
+    const htmlParts = new Array(lines.length);
+    for (let i = 0; i < lines.length; i++) {
+      let cls = "log-line";
+      if (q && stripAnsi(lines[i]).toLowerCase().includes(q)) {
+        state.logMatches.push(i);
+        cls += " match";
+      }
+      htmlParts[i] = `<span class="${cls}" data-line="${i}">${ansiToHtml(lines[i])}</span>`;
+    }
+    el.logLines.innerHTML = htmlParts.join("");
+    if (state.logMatches.length === 0) {
+      state.logMatchIdx = -1;
+    } else if (state.logMatchIdx >= state.logMatches.length) {
+      state.logMatchIdx = 0;
+    }
+    highlightCurrentMatch(false);
+    updateMatchInfo();
+    if (state.follow) {
+      el.logContainer.scrollTop = el.logContainer.scrollHeight;
+    }
+  }
+
+  function updateMatchInfo() {
+    if (!state.logQuery.trim()) {
+      el.matchInfo.textContent = "";
+      return;
+    }
+    if (state.logMatches.length === 0) {
+      el.matchInfo.textContent = "0/0";
+      return;
+    }
+    const idx = state.logMatchIdx >= 0 ? state.logMatchIdx + 1 : 0;
+    el.matchInfo.textContent = `${idx}/${state.logMatches.length}`;
+  }
+
+  function highlightCurrentMatch(scroll) {
+    el.logLines.querySelectorAll(".match-current").forEach((n) => n.classList.remove("match-current"));
+    if (state.logMatchIdx < 0 || state.logMatchIdx >= state.logMatches.length) return;
+    const lineIdx = state.logMatches[state.logMatchIdx];
+    const node = el.logLines.querySelector(`[data-line="${lineIdx}"]`);
+    if (node) {
+      node.classList.add("match-current");
+      if (scroll) {
+        state.follow = false;
+        updateFollowBtn();
+        node.scrollIntoView({ block: "center" });
+      }
+    }
+  }
+
+  function stepMatch(delta) {
+    if (state.logMatches.length === 0) return;
+    if (state.logMatchIdx < 0) state.logMatchIdx = delta > 0 ? 0 : state.logMatches.length - 1;
+    else state.logMatchIdx = (state.logMatchIdx + delta + state.logMatches.length) % state.logMatches.length;
+    highlightCurrentMatch(true);
+    updateMatchInfo();
+  }
+
+  function updateFollowBtn() {
+    el.followBtn.textContent = `Follow: ${state.follow ? "ON" : "OFF"}`;
+    el.jumpBottomBtn.hidden = state.follow;
+  }
+
+  async function triggerAction(kind) {
+    if (!state.selectedRunID) return;
+    const res = await fetch(`/api/jobs/${encodeURIComponent(state.selectedRunID)}/${kind}`, { method: "POST" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(data.error || `Failed to ${kind}`, true);
+      return;
+    }
+    showToast(data.message || `Job ${kind} queued`);
+    fetchJobs();
+  }
+
+  // Event listeners
+  el.repoSelect.addEventListener("change", () => {
+    state.repo = el.repoSelect.value;
+    el.ciLogBtn.hidden = !state.repo;
+    fetchJobs();
+  });
+
+  el.statusPills.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("[data-status]");
+    if (!btn) return;
+    state.status = btn.getAttribute("data-status") || "";
+    el.statusPills.querySelectorAll(".pill").forEach((p) => p.classList.toggle("active", p === btn));
+    renderJobsTable();
+  });
+
+  let searchDebounce = null;
+  el.searchInput.addEventListener("input", () => {
+    state.search = el.searchInput.value;
+    clearTimeout(searchDebounce);
+    searchDebounce = setTimeout(fetchJobs, 150);
+  });
+
+  el.ciLogBtn.addEventListener("click", () => openCILog(state.repo));
+  el.refreshBtn.addEventListener("click", () => { fetchRepos(); fetchJobs(); });
+
+  el.liveToggle.addEventListener("click", () => {
+    state.live = !state.live;
+    el.liveToggle.classList.toggle("paused", !state.live);
+    el.liveLabel.textContent = state.live ? "Live" : "Paused";
+    if (state.live) fetchJobs();
+  });
+
+  el.jobsBody.addEventListener("click", (ev) => {
+    const tr = ev.target.closest("tr[data-run-id]");
+    if (!tr) return;
+    openJobDetail(tr.getAttribute("data-run-id"));
+  });
+
+  el.closeDetailBtn.addEventListener("click", closeDetail);
+  el.restartBtn.addEventListener("click", () => triggerAction("restart"));
+  el.cancelBtn.addEventListener("click", () => triggerAction("cancel"));
+
+  el.copyLinkBtn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(location.href);
+      showToast("Link copied");
+    } catch {
+      showToast("Copy failed", true);
+    }
+  });
+
+  el.followBtn.addEventListener("click", () => {
+    state.follow = !state.follow;
+    updateFollowBtn();
+    if (state.follow) el.logContainer.scrollTop = el.logContainer.scrollHeight;
+  });
+
+  el.jumpBottomBtn.addEventListener("click", () => {
+    state.follow = true;
+    updateFollowBtn();
+    el.logContainer.scrollTop = el.logContainer.scrollHeight;
+  });
+
+  el.wrapBtn.addEventListener("click", () => {
+    state.wrap = !state.wrap;
+    el.wrapBtn.textContent = `Wrap: ${state.wrap ? "ON" : "OFF"}`;
+    el.logLines.classList.toggle("wrap", state.wrap);
+  });
+
+  el.logContainer.addEventListener("scroll", () => {
+    const gap = el.logContainer.scrollHeight - el.logContainer.scrollTop - el.logContainer.clientHeight;
+    if (gap > 40 && state.follow) {
+      state.follow = false;
+      updateFollowBtn();
+    } else if (gap <= 10 && !state.follow) {
+      state.follow = true;
+      updateFollowBtn();
+    }
+  });
+
+  el.logSearchInput.addEventListener("input", () => {
+    state.logQuery = el.logSearchInput.value;
+    state.logMatchIdx = -1;
+    renderLogContent();
+    if (state.logMatches.length > 0) {
+      state.logMatchIdx = 0;
+      highlightCurrentMatch(true);
+      updateMatchInfo();
+    }
+  });
+  el.logSearchInput.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      stepMatch(ev.shiftKey ? -1 : 1);
+    }
+  });
+  el.prevMatchBtn.addEventListener("click", () => stepMatch(-1));
+  el.nextMatchBtn.addEventListener("click", () => stepMatch(1));
+
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && state.detailKind) {
+      closeDetail();
+    } else if (ev.key === "/" && document.activeElement.tagName !== "INPUT" && document.activeElement.tagName !== "SELECT") {
+      ev.preventDefault();
+      el.searchInput.focus();
+    }
+  });
+
+  function openFromHash() {
+    const m = /^#run=(.+)$/.exec(location.hash);
+    if (m) openJobDetail(decodeURIComponent(m[1]));
+  }
+  window.addEventListener("hashchange", openFromHash);
+
+  async function init() {
+    await Promise.all([fetchInfo(), fetchRepos(), fetchJobs()]);
+    openFromHash();
+
+    state.pollTimer = setInterval(() => {
+      if (state.live && document.visibilityState === "visible") {
+        fetchJobs();
+      }
+    }, 2000);
+
+    // Tick running durations smoothly every second without extra network calls.
+    state.tickTimer = setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      if (state.jobs.some((j) => j.status === "running" || j.status === "pending")) {
+        renderJobsTable();
+        if (state.detailKind === "job" && state.selectedRunID) {
+          const j = state.jobs.find((x) => x.run_id === state.selectedRunID);
+          if (j && (j.status === "running" || j.status === "pending")) renderDetailMeta(j);
+        }
+      }
+    }, 1000);
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>

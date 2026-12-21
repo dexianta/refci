@@ -6,10 +6,12 @@ import (
 	"database/sql"
 	"dexianta/refci/core"
 	"dexianta/refci/tui"
+	"dexianta/refci/web"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -51,6 +53,8 @@ func run(args []string) error {
 		return runInit(args[1:])
 	case "clone":
 		return runClone(args[1:])
+	case "web":
+		return runWeb(args[1:])
 	case "version":
 		fmt.Println(core.Version)
 		return nil
@@ -139,12 +143,54 @@ func runClone(args []string) error {
 	return nil
 }
 
+func runWeb(args []string) error {
+	fs := flag.NewFlagSet("web", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	addr := fs.String("addr", web.DefaultAddr, "HTTP listen address")
+	rootPath := fs.String("root", ".", "refci root directory")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			printWebUsage(os.Stdout)
+			return nil
+		}
+		printWebUsage(os.Stderr)
+		return err
+	}
+	if len(fs.Args()) > 0 {
+		printWebUsage(os.Stderr)
+		return errors.New("web does not accept positional arguments")
+	}
+
+	db, dbRepo, err := openReadOnlyDBAt(*rootPath)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	ln, err := net.Listen("tcp", strings.TrimSpace(*addr))
+	if err != nil {
+		return fmt.Errorf("listen %s: %w", *addr, err)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	srv := web.NewServer(web.Config{
+		Addr:    ln.Addr().String(),
+		RootDir: core.Root,
+		DbRepo:  dbRepo,
+	})
+	fmt.Printf("refci web v%s listening on http://%s (root=%s, read-only)\n", core.Version, ln.Addr().String(), core.Root)
+	return srv.Serve(ctx, ln)
+}
+
 func runPollLoop(args []string) error {
 	fs := flag.NewFlagSet("refci", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	envPath := fs.String("e", ".env", "env file path")
 	interval := fs.Duration("interval", 3*time.Second, "poll interval")
 	monitorMode := fs.Bool("monitor", false, "monitor only (no automatic fetch/poll; manual restart/cancel still available)")
+	webAddr := fs.String("web", "", "optional HTTP listen address for embedded web UI (e.g. 127.0.0.1:8787)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			printPollUsage(os.Stdout)
@@ -227,6 +273,56 @@ func runPollLoop(args []string) error {
 		stop()
 		<-routerDone
 	}()
+
+	if addr := strings.TrimSpace(*webAddr); addr != "" {
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			return fmt.Errorf("start web server on %s: %w", addr, err)
+		}
+		webSrv := web.NewServer(web.Config{
+			Addr:    ln.Addr().String(),
+			RootDir: core.Root,
+			DbRepo:  dbRepo,
+			OnRestart: func(job core.Job) error {
+				select {
+				case rerunCh <- tui.JobRequest{
+					RunID:  job.RunID,
+					Repo:   job.Repo,
+					Name:   job.Name,
+					Branch: job.Branch,
+					SHA:    job.SHA,
+				}:
+					return nil
+				default:
+					return errors.New("restart queue is full, try again")
+				}
+			},
+			OnCancel: func(job core.Job) error {
+				select {
+				case cancelCh <- tui.JobRequest{
+					RunID:  job.RunID,
+					Repo:   job.Repo,
+					Name:   job.Name,
+					Branch: job.Branch,
+					SHA:    job.SHA,
+				}:
+					return nil
+				default:
+					return errors.New("cancel queue is full, try again")
+				}
+			},
+		})
+		webDone := make(chan struct{})
+		go func() {
+			defer close(webDone)
+			_ = webSrv.Serve(ctx, ln)
+		}()
+		defer func() {
+			stop()
+			<-webDone
+		}()
+	}
+
 	if configMode {
 		return tui.RunRepoPicker(ctx, dbRepo, statusCh, rerunCh, cancelCh)
 	}
@@ -514,10 +610,32 @@ func openDB() (*sql.DB, core.DbRepo, error) {
 	return db, dbRepo, nil
 }
 
-func ensureRootAtCWD() error {
-	absRoot, err := filepath.Abs(".")
+func openReadOnlyDBAt(root string) (*sql.DB, core.DbRepo, error) {
+	if err := ensureRootAt(root); err != nil {
+		return nil, nil, err
+	}
+	db, err := core.OpenReadOnlyDB(filepath.Join(core.Root, "refci.db"))
 	if err != nil {
-		return fmt.Errorf("resolve cwd: %w", err)
+		return nil, nil, err
+	}
+	return db, core.NewReadOnlySQLiteRepo(db), nil
+}
+
+func ensureRootAtCWD() error {
+	return ensureRootAt(".")
+}
+
+func ensureRootAt(path string) error {
+	expanded, err := core.ExpandHome(strings.TrimSpace(path))
+	if err != nil {
+		return fmt.Errorf("resolve root: %w", err)
+	}
+	if expanded == "" {
+		expanded = "."
+	}
+	absRoot, err := filepath.Abs(expanded)
+	if err != nil {
+		return fmt.Errorf("resolve root: %w", err)
 	}
 	core.Root = absRoot
 
@@ -743,8 +861,9 @@ func printMainUsage(w io.Writer) {
 	fmt.Fprintln(w, "  refci")
 	fmt.Fprintln(w, "  refci init [path]")
 	fmt.Fprintln(w, "  refci clone -i <ssh-private-key> <git-repo-url>")
-	fmt.Fprintln(w, "  refci -e <env_file> [-interval 3s] <repo-target>")
-	fmt.Fprintln(w, "  refci [-interval 3s] config.yml")
+	fmt.Fprintln(w, "  refci web [-addr 127.0.0.1:8787] [-root .]")
+	fmt.Fprintln(w, "  refci -e <env_file> [-interval 3s] [-web addr] <repo-target>")
+	fmt.Fprintln(w, "  refci [-interval 3s] [-web addr] config.yml")
 	fmt.Fprintln(w, "  refci --monitor [repo-target]")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Repo target:")
@@ -753,6 +872,7 @@ func printMainUsage(w io.Writer) {
 	fmt.Fprintln(w, "Examples:")
 	fmt.Fprintln(w, "  refci init .")
 	fmt.Fprintln(w, "  refci clone -i ~/.ssh/refci-owner-repo git@github.com:owner/repo.git")
+	fmt.Fprintln(w, "  refci web -addr 127.0.0.1:8787")
 	fmt.Fprintln(w, "  refci")
 	fmt.Fprintln(w, "  refci -e .env owner/repo")
 	fmt.Fprintln(w, "  refci --monitor owner/repo")
@@ -761,6 +881,18 @@ func printMainUsage(w io.Writer) {
 	fmt.Fprintln(w, "  refci --help")
 	fmt.Fprintln(w, "  refci init --help")
 	fmt.Fprintln(w, "  refci clone --help")
+	fmt.Fprintln(w, "  refci web --help")
+}
+
+func printWebUsage(w io.Writer) {
+	fmt.Fprintln(w, "Usage: refci web [-addr 127.0.0.1:8787] [-root .]")
+	fmt.Fprintln(w, "Start a read-only web dashboard for a refci root (ideal behind Cloudflare Tunnel).")
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "Flags:")
+	fmt.Fprintln(w, "  -addr string")
+	fmt.Fprintf(w, "      HTTP listen address (default %q)\n", web.DefaultAddr)
+	fmt.Fprintln(w, "  -root string")
+	fmt.Fprintln(w, "      refci root directory (default \".\")")
 }
 
 func printInitUsage(w io.Writer) {
@@ -789,6 +921,8 @@ func printPollUsage(w io.Writer) {
 	fmt.Fprintln(w, "      poll interval (default 3s)")
 	fmt.Fprintln(w, "  --monitor")
 	fmt.Fprintln(w, "      monitor mode (no automatic fetch/poll; manual restart/cancel only; no env file required)")
+	fmt.Fprintln(w, "  -web string")
+	fmt.Fprintln(w, "      optional HTTP listen address for embedded web UI (e.g. 127.0.0.1:8787)")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Repo target:")
 	fmt.Fprintln(w, "  owner/repo | owner--repo | repos/owner--repo | /abs/path/to/repos/owner--repo")

@@ -22,6 +22,12 @@ func NewSQLiteRepo(db *sql.DB) (*SQLiteRepo, error) {
 	return r, nil
 }
 
+// NewReadOnlySQLiteRepo wraps an existing read-only database handle without
+// attempting schema migrations or index creation.
+func NewReadOnlySQLiteRepo(db *sql.DB) *SQLiteRepo {
+	return &SQLiteRepo{db: db}
+}
+
 func (r SQLiteRepo) ensureSchema() error {
 	exists, err := r.jobsTableExists()
 	if err != nil {
