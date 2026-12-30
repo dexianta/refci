@@ -148,6 +148,10 @@ func runWeb(args []string) error {
 	fs.SetOutput(io.Discard)
 	addr := fs.String("addr", web.DefaultAddr, "HTTP listen address")
 	rootPath := fs.String("root", ".", "refci root directory")
+	googleClientID := fs.String("google-client-id", os.Getenv("REFCI_GOOGLE_CLIENT_ID"), "Google OAuth Web Client ID for Sign-In")
+	allowedDomains := fs.String("allowed-domains", os.Getenv("REFCI_ALLOWED_DOMAINS"), "comma-separated Google Workspace domains allowed to sign in")
+	allowedEmails := fs.String("allowed-emails", os.Getenv("REFCI_ALLOWED_EMAILS"), "comma-separated email addresses allowed to sign in")
+	sessionSecret := fs.String("session-secret", os.Getenv("REFCI_SESSION_SECRET"), "HMAC secret for session cookies")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			printWebUsage(os.Stdout)
@@ -167,6 +171,23 @@ func runWeb(args []string) error {
 	}
 	defer db.Close()
 
+	authCfg := web.AuthConfig{
+		GoogleClientID: strings.TrimSpace(*googleClientID),
+		AllowedDomains: splitCSV(*allowedDomains),
+		AllowedEmails:  splitCSV(*allowedEmails),
+		SessionSecret:  strings.TrimSpace(*sessionSecret),
+	}
+
+	srv, err := web.NewServer(web.Config{
+		Addr:    strings.TrimSpace(*addr),
+		RootDir: core.Root,
+		DbRepo:  dbRepo,
+		Auth:    authCfg,
+	})
+	if err != nil {
+		return err
+	}
+
 	ln, err := net.Listen("tcp", strings.TrimSpace(*addr))
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", *addr, err)
@@ -175,13 +196,22 @@ func runWeb(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	srv := web.NewServer(web.Config{
-		Addr:    ln.Addr().String(),
-		RootDir: core.Root,
-		DbRepo:  dbRepo,
-	})
-	fmt.Printf("refci web v%s listening on http://%s (root=%s, read-only)\n", core.Version, ln.Addr().String(), core.Root)
+	authMode := "no-auth"
+	if authCfg.GoogleClientID != "" {
+		authMode = "google-gsi"
+	}
+	fmt.Printf("refci web v%s listening on http://%s (root=%s, read-only, auth=%s)\n", core.Version, ln.Addr().String(), core.Root, authMode)
 	return srv.Serve(ctx, ln)
+}
+
+func splitCSV(v string) []string {
+	var out []string
+	for _, part := range strings.Split(v, ",") {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }
 
 func runPollLoop(args []string) error {
@@ -275,14 +305,16 @@ func runPollLoop(args []string) error {
 	}()
 
 	if addr := strings.TrimSpace(*webAddr); addr != "" {
-		ln, err := net.Listen("tcp", addr)
-		if err != nil {
-			return fmt.Errorf("start web server on %s: %w", addr, err)
-		}
-		webSrv := web.NewServer(web.Config{
-			Addr:    ln.Addr().String(),
+		webSrv, err := web.NewServer(web.Config{
+			Addr:    addr,
 			RootDir: core.Root,
 			DbRepo:  dbRepo,
+			Auth: web.AuthConfig{
+				GoogleClientID: strings.TrimSpace(os.Getenv("REFCI_GOOGLE_CLIENT_ID")),
+				AllowedDomains: splitCSV(os.Getenv("REFCI_ALLOWED_DOMAINS")),
+				AllowedEmails:  splitCSV(os.Getenv("REFCI_ALLOWED_EMAILS")),
+				SessionSecret:  strings.TrimSpace(os.Getenv("REFCI_SESSION_SECRET")),
+			},
 			OnRestart: func(job core.Job) error {
 				select {
 				case rerunCh <- tui.JobRequest{
@@ -312,6 +344,13 @@ func runPollLoop(args []string) error {
 				}
 			},
 		})
+		if err != nil {
+			return fmt.Errorf("configure web server: %w", err)
+		}
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			return fmt.Errorf("start web server on %s: %w", addr, err)
+		}
 		webDone := make(chan struct{})
 		go func() {
 			defer close(webDone)
@@ -885,14 +924,22 @@ func printMainUsage(w io.Writer) {
 }
 
 func printWebUsage(w io.Writer) {
-	fmt.Fprintln(w, "Usage: refci web [-addr 127.0.0.1:8787] [-root .]")
-	fmt.Fprintln(w, "Start a read-only web dashboard for a refci root (ideal behind Cloudflare Tunnel).")
+	fmt.Fprintln(w, "Usage: refci web [-addr 127.0.0.1:8787] [-root .] [-google-client-id ID] [-allowed-domains causalfoundry.ai]")
+	fmt.Fprintln(w, "Start a read-only web dashboard for a refci root.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Flags:")
 	fmt.Fprintln(w, "  -addr string")
 	fmt.Fprintf(w, "      HTTP listen address (default %q)\n", web.DefaultAddr)
 	fmt.Fprintln(w, "  -root string")
 	fmt.Fprintln(w, "      refci root directory (default \".\")")
+	fmt.Fprintln(w, "  -google-client-id string")
+	fmt.Fprintln(w, "      Google OAuth Web Client ID to require Sign-In (env: REFCI_GOOGLE_CLIENT_ID)")
+	fmt.Fprintln(w, "  -allowed-domains string")
+	fmt.Fprintln(w, "      comma-separated Google Workspace domains allowed to sign in (env: REFCI_ALLOWED_DOMAINS)")
+	fmt.Fprintln(w, "  -allowed-emails string")
+	fmt.Fprintln(w, "      comma-separated email addresses allowed to sign in (env: REFCI_ALLOWED_EMAILS)")
+	fmt.Fprintln(w, "  -session-secret string")
+	fmt.Fprintln(w, "      HMAC secret for signing session cookies (env: REFCI_SESSION_SECRET)")
 }
 
 func printInitUsage(w io.Writer) {

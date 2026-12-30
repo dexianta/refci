@@ -35,6 +35,7 @@ type Config struct {
 	Addr              string
 	RootDir           string
 	DbRepo            core.DbRepo
+	Auth              AuthConfig
 	OnRestart         func(core.Job) error
 	OnCancel          func(core.Job) error
 	PollInterval      time.Duration
@@ -43,12 +44,13 @@ type Config struct {
 
 // Server serves the RefCI web UI and JSON/SSE API.
 type Server struct {
-	cfg Config
-	mux *http.ServeMux
+	cfg  Config
+	auth *authManager
+	mux  *http.ServeMux
 }
 
 // NewServer creates a Server with all routes registered.
-func NewServer(cfg Config) *Server {
+func NewServer(cfg Config) (*Server, error) {
 	if strings.TrimSpace(cfg.Addr) == "" {
 		cfg.Addr = DefaultAddr
 	}
@@ -62,12 +64,18 @@ func NewServer(cfg Config) *Server {
 		cfg.KeepaliveInterval = defaultKeepalive
 	}
 
+	authMgr, err := newAuthManager(cfg.Auth, cfg.RootDir)
+	if err != nil {
+		return nil, err
+	}
+
 	s := &Server{
-		cfg: cfg,
-		mux: http.NewServeMux(),
+		cfg:  cfg,
+		auth: authMgr,
+		mux:  http.NewServeMux(),
 	}
 	s.routes()
-	return s
+	return s, nil
 }
 
 // Handler returns the root http.Handler.
@@ -116,16 +124,112 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /{$}", s.handleIndex)
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
-	s.mux.HandleFunc("GET /api/info", s.handleInfo)
-	s.mux.HandleFunc("GET /api/repos", s.handleRepos)
-	s.mux.HandleFunc("GET /api/jobs", s.handleListJobs)
-	s.mux.HandleFunc("GET /api/jobs/{run_id}", s.handleGetJob)
-	s.mux.HandleFunc("GET /api/jobs/{run_id}/log", s.handleJobLog)
-	s.mux.HandleFunc("GET /api/jobs/{run_id}/log/stream", s.handleJobLogStream)
-	s.mux.HandleFunc("POST /api/jobs/{run_id}/restart", s.handleRestartJob)
-	s.mux.HandleFunc("POST /api/jobs/{run_id}/cancel", s.handleCancelJob)
-	s.mux.HandleFunc("GET /api/ci-log", s.handleCILog)
-	s.mux.HandleFunc("GET /api/ci-log/stream", s.handleCILogStream)
+	s.mux.HandleFunc("GET /api/auth/config", s.handleAuthConfig)
+	s.mux.HandleFunc("POST /api/auth/google/nonce", s.handleGoogleNonce)
+	s.mux.HandleFunc("POST /api/auth/google", s.handleGoogleLogin)
+	s.mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
+	s.mux.HandleFunc("GET /api/info", s.requireAuth(s.handleInfo))
+	s.mux.HandleFunc("GET /api/repos", s.requireAuth(s.handleRepos))
+	s.mux.HandleFunc("GET /api/jobs", s.requireAuth(s.handleListJobs))
+	s.mux.HandleFunc("GET /api/jobs/{run_id}", s.requireAuth(s.handleGetJob))
+	s.mux.HandleFunc("GET /api/jobs/{run_id}/log", s.requireAuth(s.handleJobLog))
+	s.mux.HandleFunc("GET /api/jobs/{run_id}/log/stream", s.requireAuth(s.handleJobLogStream))
+	s.mux.HandleFunc("POST /api/jobs/{run_id}/restart", s.requireAuth(s.handleRestartJob))
+	s.mux.HandleFunc("POST /api/jobs/{run_id}/cancel", s.requireAuth(s.handleCancelJob))
+	s.mux.HandleFunc("GET /api/ci-log", s.requireAuth(s.handleCILog))
+	s.mux.HandleFunc("GET /api/ci-log/stream", s.requireAuth(s.handleCILogStream))
+}
+
+func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.auth != nil {
+			if _, ok := s.auth.sessionEmail(r); !ok {
+				writeJSONError(w, http.StatusUnauthorized, "authentication required")
+				return
+			}
+		}
+		next(w, r)
+	}
+}
+
+func (s *Server) handleAuthConfig(w http.ResponseWriter, r *http.Request) {
+	if s.auth == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"auth_required": false,
+			"version":       core.Version,
+			"user":          strings.TrimSpace(r.Header.Get("Cf-Access-Authenticated-User-Email")),
+		})
+		return
+	}
+	user, _ := s.auth.sessionEmail(r)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"auth_required":    true,
+		"version":          core.Version,
+		"google_client_id": s.auth.clientID,
+		"allowed_domains":  s.auth.allowedDomains,
+		"user":             user,
+	})
+}
+
+func (s *Server) handleGoogleNonce(w http.ResponseWriter, r *http.Request) {
+	if s.auth == nil {
+		writeJSONError(w, http.StatusNotFound, "google auth is not enabled")
+		return
+	}
+	nonce, err := s.auth.issueNonce()
+	if err != nil {
+		writeJSONError(w, http.StatusTooManyRequests, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"nonce": nonce})
+}
+
+func (s *Server) handleGoogleLogin(w http.ResponseWriter, r *http.Request) {
+	if s.auth == nil {
+		writeJSONError(w, http.StatusNotFound, "google auth is not enabled")
+		return
+	}
+	var body struct {
+		Credential string `json:"credential"`
+		Token      string `json:"token"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	raw := strings.TrimSpace(body.Credential)
+	if raw == "" {
+		raw = strings.TrimSpace(body.Token)
+	}
+	if raw == "" {
+		writeJSONError(w, http.StatusBadRequest, "credential is required")
+		return
+	}
+
+	claims, err := s.auth.verifyGoogleCredential(r.Context(), raw)
+	if err != nil {
+		if errors.Is(err, errEmailNotAllowed) {
+			writeJSONError(w, http.StatusForbidden, "your Google account is not authorized for this workspace")
+			return
+		}
+		writeJSONError(w, http.StatusUnauthorized, err.Error())
+		return
+	}
+	if err := s.auth.setSessionCookie(w, r, claims.Email); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to create session")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":   true,
+		"user": claims.Email,
+	})
+}
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if s.auth != nil {
+		s.auth.clearSessionCookie(w, r)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 type jobDTO struct {
@@ -190,11 +294,17 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 	user := strings.TrimSpace(r.Header.Get("Cf-Access-Authenticated-User-Email"))
+	if s.auth != nil {
+		if email, ok := s.auth.sessionEmail(r); ok {
+			user = email
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version":     core.Version,
-		"can_control": s.cfg.OnRestart != nil || s.cfg.OnCancel != nil,
-		"user":        user,
-		"server_time": time.Now().UTC(),
+		"version":       core.Version,
+		"can_control":   s.cfg.OnRestart != nil || s.cfg.OnCancel != nil,
+		"auth_required": s.auth != nil,
+		"user":          user,
+		"server_time":   time.Now().UTC(),
 	})
 }
 

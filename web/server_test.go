@@ -69,10 +69,13 @@ func TestWebIndexInfoReposAndJobsFiltering(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	srv := NewServer(Config{
+	srv, err := NewServer(Config{
 		RootDir: root,
 		DbRepo:  roRepo,
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -174,7 +177,10 @@ func TestWebLogPathEscapeRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	srv := NewServer(Config{RootDir: root, DbRepo: roRepo})
+	srv, err := NewServer(Config{RootDir: root, DbRepo: roRepo})
+	if err != nil {
+		t.Fatal(err)
+	}
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -207,11 +213,14 @@ func TestWebJobLogSSEStreamsLiveUntilDone(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	srv := NewServer(Config{
+	srv, err := NewServer(Config{
 		RootDir:      root,
 		DbRepo:       roRepo,
 		PollInterval: 20 * time.Millisecond,
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -276,7 +285,7 @@ func TestWebRestartAndCancelCallbacks(t *testing.T) {
 	_ = rwRepo.UpdateJob("run-active", core.StatusRunning, "", "")
 
 	var restarted, canceled string
-	srv := NewServer(Config{
+	srv, err := NewServer(Config{
 		RootDir: root,
 		DbRepo:  roRepo,
 		OnRestart: func(j core.Job) error {
@@ -288,6 +297,9 @@ func TestWebRestartAndCancelCallbacks(t *testing.T) {
 			return nil
 		},
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 

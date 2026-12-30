@@ -465,6 +465,61 @@
   .toast.show { opacity: 1; transform: translateY(0); }
   .toast.err { border-color: var(--fail); color: var(--fail); }
 
+  /* Sign-in gate */
+  .auth-gate {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background: radial-gradient(circle at top, #132030 0%, var(--bg) 60%);
+  }
+  .auth-gate[hidden] { display: none; }
+  .auth-card {
+    width: 100%;
+    max-width: 380px;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: 12px;
+    padding: 28px 24px;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 14px;
+  }
+  .auth-card h1 {
+    margin: 4px 0 0;
+    font-size: 18px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .auth-card p {
+    margin: 0;
+    font-size: 13px;
+    color: var(--text-muted);
+  }
+  .auth-btn-wrap {
+    margin-top: 6px;
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .auth-err {
+    width: 100%;
+    font-size: 12.5px;
+    color: var(--fail);
+    background: var(--fail-bg);
+    border: 1px solid rgba(248, 113, 113, 0.35);
+    border-radius: 7px;
+    padding: 8px 10px;
+  }
+  .auth-err[hidden] { display: none; }
+
   /* Responsive: hide less-critical table columns on narrow widths, overlay detail pane */
   .main.has-detail .col-sha,
   .main.has-detail .col-author,
@@ -496,6 +551,7 @@
     </div>
     <div class="header-right">
       <span class="user-pill" id="userPill" hidden></span>
+      <button id="logoutBtn" hidden title="Sign out">Sign out</button>
       <button class="live-badge" id="liveToggle" title="Toggle 2s auto-refresh">
         <span class="live-dot"></span>
         <span id="liveLabel">Live</span>
@@ -577,12 +633,25 @@
   </div>
 </div>
 
+<div class="auth-gate" id="authGate" hidden>
+  <div class="auth-card">
+    <span class="brand-pill" id="authVersionPill">refci</span>
+    <h1>Sign in to RefCI</h1>
+    <p id="authSubtitle">Sign in with your Google Workspace account to view CI runs and logs.</p>
+    <div class="auth-btn-wrap" id="googleBtnWrap"></div>
+    <div class="auth-err" id="authErr" hidden></div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <script>
 (() => {
   const state = {
+    auth: { required: false, clientID: "", allowedDomains: [], user: "" },
     info: { version: "", can_control: false, user: "" },
+    authenticated: false,
+    gsiLoaded: false,
     repos: [],
     jobs: [],
     repo: "",
@@ -607,7 +676,13 @@
   const el = {
     versionPill: document.getElementById("versionPill"),
     userPill: document.getElementById("userPill"),
+    logoutBtn: document.getElementById("logoutBtn"),
     liveToggle: document.getElementById("liveToggle"),
+    authGate: document.getElementById("authGate"),
+    authVersionPill: document.getElementById("authVersionPill"),
+    authSubtitle: document.getElementById("authSubtitle"),
+    googleBtnWrap: document.getElementById("googleBtnWrap"),
+    authErr: document.getElementById("authErr"),
     liveLabel: document.getElementById("liveLabel"),
     repoSelect: document.getElementById("repoSelect"),
     statusPills: document.getElementById("statusPills"),
@@ -784,9 +859,112 @@
     return text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/\r/g, "");
   }
 
+  function setAuthError(msg) {
+    if (!msg) {
+      el.authErr.hidden = true;
+      el.authErr.textContent = "";
+      return;
+    }
+    el.authErr.textContent = msg;
+    el.authErr.hidden = false;
+  }
+
+  function loadGoogleGSIScript() {
+    if (window.google && window.google.accounts && window.google.accounts.id) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve, reject) => {
+      const existing = document.querySelector('script[src="https://accounts.google.com/gsi/client"]');
+      if (existing) {
+        existing.addEventListener("load", () => resolve(), { once: true });
+        existing.addEventListener("error", () => reject(new Error("Failed to load Google Sign-In")), { once: true });
+        return;
+      }
+      const s = document.createElement("script");
+      s.src = "https://accounts.google.com/gsi/client";
+      s.async = true;
+      s.defer = true;
+      s.onload = () => resolve();
+      s.onerror = () => reject(new Error("Failed to load Google Sign-In"));
+      document.head.appendChild(s);
+    });
+  }
+
+  async function renderGoogleSignIn() {
+    el.googleBtnWrap.innerHTML = '<span class="col-muted">Loading Google Sign-In…</span>';
+    setAuthError("");
+    try {
+      await loadGoogleGSIScript();
+      const nonceRes = await fetch("/api/auth/google/nonce", { method: "POST" });
+      if (!nonceRes.ok) throw new Error("Could not initialize sign-in");
+      const { nonce } = await nonceRes.json();
+
+      window.google.accounts.id.initialize({
+        client_id: state.auth.clientID,
+        nonce,
+        ux_mode: "popup",
+        callback: async (response) => {
+          setAuthError("");
+          try {
+            const res = await fetch("/api/auth/google", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ credential: response.credential }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+              setAuthError(data.error || "Sign-in failed");
+              // Re-issue a fresh nonce for the next attempt.
+              setTimeout(() => renderGoogleSignIn(), 50);
+              return;
+            }
+            state.auth.user = data.user || "";
+            state.authenticated = true;
+            el.authGate.hidden = true;
+            await startDashboard();
+          } catch {
+            setAuthError("Network error while signing in");
+          }
+        },
+      });
+      el.googleBtnWrap.innerHTML = "";
+      window.google.accounts.id.renderButton(el.googleBtnWrap, {
+        theme: "filled_black",
+        size: "large",
+        shape: "rectangular",
+        text: "signin_with",
+        width: 280,
+      });
+    } catch (err) {
+      el.googleBtnWrap.innerHTML = "";
+      setAuthError(err.message || "Failed to initialize Google Sign-In");
+    }
+  }
+
+  function showAuthGate(message) {
+    closeStream();
+    clearInterval(state.pollTimer);
+    clearInterval(state.tickTimer);
+    state.pollTimer = null;
+    state.tickTimer = null;
+    state.authenticated = false;
+    el.authGate.hidden = false;
+    if (state.auth.allowedDomains && state.auth.allowedDomains.length > 0) {
+      const doms = state.auth.allowedDomains.map((d) => `@${d}`).join(", ");
+      el.authSubtitle.textContent = `Restricted to ${doms} Google accounts.`;
+    }
+    renderGoogleSignIn().then(() => {
+      if (message) setAuthError(message);
+    });
+  }
+
   async function fetchInfo() {
     const res = await fetch("/api/info");
-    if (!res.ok) return;
+    if (res.status === 401) {
+      showAuthGate("Your session expired. Please sign in again.");
+      return false;
+    }
+    if (!res.ok) return false;
     const data = await res.json();
     state.info = data;
     if (data.version) {
@@ -796,10 +974,14 @@
     if (data.user) {
       el.userPill.textContent = data.user;
       el.userPill.hidden = false;
+    } else {
+      el.userPill.hidden = true;
     }
+    el.logoutBtn.hidden = !data.auth_required;
     if (data.server_time) {
       state.serverSkewMs = Date.parse(data.server_time) - Date.now();
     }
+    return true;
   }
 
   async function fetchRepos() {
@@ -822,6 +1004,10 @@
 
     try {
       const res = await fetch(`/api/jobs?${params.toString()}`);
+      if (res.status === 401) {
+        showAuthGate("Your session expired. Please sign in again.");
+        return;
+      }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       if (data.server_time) {
@@ -1227,25 +1413,38 @@
     }
   });
 
+  el.logoutBtn.addEventListener("click", async () => {
+    await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
+    state.auth.user = "";
+    state.jobs = [];
+    closeDetail();
+    showAuthGate("");
+  });
+
   function openFromHash() {
     const m = /^#run=(.+)$/.exec(location.hash);
     if (m) openJobDetail(decodeURIComponent(m[1]));
   }
   window.addEventListener("hashchange", openFromHash);
 
-  async function init() {
-    await Promise.all([fetchInfo(), fetchRepos(), fetchJobs()]);
+  async function startDashboard() {
+    const ok = await fetchInfo();
+    if (!ok) return;
+    await Promise.all([fetchRepos(), fetchJobs()]);
     openFromHash();
 
+    clearInterval(state.pollTimer);
+    clearInterval(state.tickTimer);
+
     state.pollTimer = setInterval(() => {
-      if (state.live && document.visibilityState === "visible") {
+      if (state.live && state.authenticated && document.visibilityState === "visible") {
         fetchJobs();
       }
     }, 2000);
 
     // Tick running durations smoothly every second without extra network calls.
     state.tickTimer = setInterval(() => {
-      if (document.visibilityState !== "visible") return;
+      if (!state.authenticated || document.visibilityState !== "visible") return;
       if (state.jobs.some((j) => j.status === "running" || j.status === "pending")) {
         renderJobsTable();
         if (state.detailKind === "job" && state.selectedRunID) {
@@ -1254,6 +1453,32 @@
         }
       }
     }, 1000);
+  }
+
+  async function init() {
+    try {
+      const res = await fetch("/api/auth/config");
+      if (res.ok) {
+        const cfg = await res.json();
+        if (cfg.version) {
+          el.versionPill.textContent = `refci v${cfg.version}`;
+          el.authVersionPill.textContent = `refci v${cfg.version}`;
+          document.title = `refci v${cfg.version}`;
+        }
+        state.auth = {
+          required: Boolean(cfg.auth_required),
+          clientID: cfg.google_client_id || "",
+          allowedDomains: cfg.allowed_domains || [],
+          user: cfg.user || "",
+        };
+        if (state.auth.required && !state.auth.user) {
+          showAuthGate("");
+          return;
+        }
+      }
+    } catch {}
+    state.authenticated = true;
+    await startDashboard();
   }
 
   init();
